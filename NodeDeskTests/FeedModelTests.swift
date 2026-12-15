@@ -136,6 +136,22 @@ final class FakeFeedSource: FeedSource {
         #expect(src.requests.last == .init(category: "all", sort: .reply, page: 1, force: true))
     }
 
+    @Test func loadMoreWaitsForRetryAfterFailedRefresh() async {
+        let src = FakeFeedSource()
+        let model = FeedModel(source: src, defaults: defaults)
+        model.reload()
+        await yieldUntil { src.waiting == 1 }
+        src.complete(ids: [1])
+        await settle(model)
+        model.refresh()
+        await yieldUntil { src.waiting == 1 }
+        src.fail()
+        await yieldUntil { if case .failed = model.phase { true } else { false } }
+        let count = src.requests.count
+        model.loadMore()
+        #expect(src.requests.count == count)
+    }
+
     @Test func sortIsPersisted() async {
         let src = FakeFeedSource()
         let model = FeedModel(source: src, defaults: defaults)

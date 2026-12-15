@@ -66,7 +66,8 @@ final class FeedModel: ObservableObject {
     }
 
     func loadMore() {
-        guard hasMore, !items.isEmpty else { return }
+        // 刷新失败时不自动翻页，否则失败的第 1 页被跳过；等用户点重试
+        guard hasMore, !items.isEmpty, lastFailed?.page != 1 else { return }
         switch phase {
         case .loading, .loadingMore: return
         default: load(page: nextPage, force: false)

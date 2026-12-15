@@ -167,13 +167,16 @@ final class ReaderModel: ObservableObject {
         guard before == loadToken, postId == self.postId else { return }
         let token = newGeneration()
         let lastKnown = pageCount
-        await loadPage(lastKnown, force: true, token: token)
-        if token == loadToken, pageCount > lastKnown {
-            await loadPage(pageCount, force: true, token: token)
-        }
-        if token == loadToken, let floor = loadedPages[pageCount]?.last?.floor ?? comments.last?.floor {
-            scroll(to: floor)
-        }
+        // 登记为可取消的加载：切帖时不占着并发许可
+        await spawn {
+            await self.loadPage(lastKnown, force: true, token: token)
+            if token == self.loadToken, self.pageCount > lastKnown {
+                await self.loadPage(self.pageCount, force: true, token: token)
+            }
+            if token == self.loadToken, let floor = self.loadedPages[self.pageCount]?.last?.floor ?? self.comments.last?.floor {
+                self.scroll(to: floor)
+            }
+        }.value
     }
 
     func scroll(to floor: Int) {
@@ -183,12 +186,15 @@ final class ReaderModel: ObservableObject {
 
     // MARK: -
 
-    private func spawn(_ body: @escaping @MainActor () async -> Void) {
+    @discardableResult
+    private func spawn(_ body: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         let id = UUID()
-        loadTasks[id] = Task {
+        let task = Task {
             await body()
             self.loadTasks[id] = nil
         }
+        loadTasks[id] = task
+        return task
     }
 
     private func cancelLoads() {

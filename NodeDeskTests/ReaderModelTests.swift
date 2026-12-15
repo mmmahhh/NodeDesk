@@ -233,7 +233,8 @@ func floors(page: Int, perPage: Int = 10, upTo last: Int = .max) -> [Comment] {
     @Test func pinnedCommentRepeatedAcrossPagesShowsOnce() async {
         let src = FakePostSource()
         let model = ReaderModel(source: src)
-        let pinned = comment(77, floor: 3)
+        // 第 1 页的 3 楼（commentId 1003）被置顶，第 2 页开头又出现一次
+        let pinned = comment(1003, floor: 3)
         model.open(postId: 5)
         await yieldUntil { src.waiting == 1 }
         src.complete(postPage(5, page: 1, pageCount: 2, comments: floors(page: 1)))
@@ -242,8 +243,27 @@ func floors(page: Int, perPage: Int = 10, upTo last: Int = .max) -> [Comment] {
         await yieldUntil { src.waiting == 1 }
         src.complete(postPage(5, page: 2, pageCount: 2, comments: [pinned] + floors(page: 2, upTo: 12)))
         await yieldUntil { model.loadedPages[2] != nil }
-        #expect(model.comments.filter { $0.commentId == 77 }.count == 1)
-        #expect(model.comments.map(\.floor) == Array(0...10) + [3, 11, 12])
+        #expect(model.comments.filter { $0.commentId == 1003 }.count == 1)
+        #expect(model.comments.map(\.floor) == Array(0...12))
+    }
+
+    @Test func switchingPostCancelsReloadAfterReply() async throws {
+        let src = FakePostSource()
+        let model = ReaderModel(source: src)
+        model.open(postId: 5)
+        await yieldUntil { src.waiting == 1 }
+        src.complete(postPage(5, page: 1, pageCount: 1, comments: floors(page: 1, upTo: 2)))
+        await yieldUntil { model.phase == .ready }
+        let replying = Task { try await model.reply("hi") }
+        await yieldUntil { src.waiting == 1 }                 // 回复后的强制刷新在途
+        model.open(postId: 6)
+        await yieldUntil { src.cancelledReads == 1 }
+        // 假数据源不会自己结束被取消的请求：让帖子 5 的旧请求返回，回复才能结束
+        src.complete(postPage(5, page: 1, pageCount: 1, comments: floors(page: 1, upTo: 3)), at: 0)
+        try await replying.value
+        #expect(src.cancelledReads == 1)
+        #expect(model.postId == 6)
+        #expect(model.scrollTarget == nil)
     }
 
     @Test func failedNextPageRetriesSamePage() async {
