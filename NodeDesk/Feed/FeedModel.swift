@@ -1,0 +1,156 @@
+import Foundation
+
+@MainActor
+protocol FeedSource: AnyObject {
+    func feed(category: String, sort: FeedSort, page: Int, force: Bool) async throws -> FeedPage
+}
+
+extension SiteClient: FeedSource {}
+
+/// 讨论流：频道切换、排序、加载更多、刷新（Task 11，R2/R10）。
+@MainActor
+final class FeedModel: ObservableObject {
+    enum Phase: Equatable {
+        case idle, loading, loadingMore
+        case failed(String)
+    }
+
+    static let sortKey = "feedSort"
+
+    @Published private(set) var items: [FeedItem] = []
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var category = "all"
+    @Published private(set) var sort: FeedSort
+    @Published private(set) var readLog: ReadLog
+    private(set) var nextPage = 1
+    private(set) var maxPage = 1
+
+    private let source: FeedSource
+    private let defaults: UserDefaults
+    private var loadToken = 0
+    private var task: Task<Void, Never>?
+
+    init(source: FeedSource, defaults: UserDefaults = .standard) {
+        self.source = source
+        self.defaults = defaults
+        sort = defaults.string(forKey: Self.sortKey).flatMap(FeedSort.init) ?? .reply
+        readLog = ReadLog(defaults: defaults)
+    }
+
+    var hasMore: Bool { nextPage <= maxPage }
+
+    func select(category: String) {
+        self.category = category
+        reload()
+    }
+
+    func setSort(_ sort: FeedSort) {
+        guard sort != self.sort else { return }
+        self.sort = sort
+        defaults.set(sort.rawValue, forKey: Self.sortKey)
+        reload()
+    }
+
+    /// 清空后加载第 1 页
+    func reload() {
+        items = []
+        nextPage = 1
+        maxPage = 1
+        load(page: 1, force: false)
+    }
+
+    /// 强制刷新第 1 页，成功后替换整个列表，失败保留旧内容
+    func refresh() {
+        load(page: 1, force: true)
+    }
+
+    func loadMore() {
+        guard hasMore, !items.isEmpty else { return }
+        switch phase {
+        case .loading, .loadingMore: return
+        default: load(page: nextPage, force: false)
+        }
+    }
+
+    func retry() {
+        items.isEmpty ? reload() : loadMore()
+    }
+
+    func markRead(_ item: FeedItem) {
+        readLog.record(item.postId, comments: item.comments)
+    }
+
+    /// nil = 没读过；0 = 读过且无新回复
+    func newReplies(_ item: FeedItem) -> Int? {
+        readLog.comments(for: item.postId).map { max(item.comments - $0, 0) }
+    }
+
+    private func load(page: Int, force: Bool) {
+        loadToken += 1
+        let token = loadToken
+        task?.cancel()
+        phase = page == 1 ? .loading : .loadingMore
+        let category = category, sort = sort
+        task = Task { [weak self, source] in
+            do {
+                let result = try await source.feed(category: category, sort: sort, page: page, force: force)
+                guard let self, token == self.loadToken else { return }
+                self.apply(result, page: page)
+            } catch {
+                guard let self, token == self.loadToken else { return }
+                let e = SiteError.from(error)
+                self.phase = e.isSilent ? .idle : .failed(e.localizedDescription)
+            }
+        }
+    }
+
+    private func apply(_ result: FeedPage, page: Int) {
+        if page == 1 {
+            var seen = Set<Int>()
+            items = result.items.filter { seen.insert($0.postId).inserted }
+        } else {
+            var seen = Set(items.map(\.postId))
+            items += result.items.filter { seen.insert($0.postId).inserted }
+        }
+        nextPage = page + 1
+        maxPage = max(result.maxPage, 1)
+        phase = .idle
+    }
+}
+
+/// 已读记录：postId → 读时的回复数。最多保留 limit 条，超出淘汰最早的。
+struct ReadLog: Equatable {
+    static let key = "readLog"
+    static let limit = 1200
+
+    private(set) var order: [Int] = []
+    private(set) var counts: [Int: Int] = [:]
+    private let defaults: UserDefaults?
+
+    init(defaults: UserDefaults?) {
+        self.defaults = defaults
+        // 存成 [[postId, count]]，按写入先后排列
+        if let pairs = defaults?.array(forKey: Self.key) as? [[Int]] {
+            for pair in pairs where pair.count == 2 {
+                order.append(pair[0])
+                counts[pair[0]] = pair[1]
+            }
+        }
+    }
+
+    func comments(for postId: Int) -> Int? { counts[postId] }
+
+    mutating func record(_ postId: Int, comments: Int) {
+        if counts[postId] != nil { order.removeAll { $0 == postId } }
+        order.append(postId)
+        counts[postId] = comments
+        if order.count > Self.limit {
+            let dropped = order.prefix(order.count - Self.limit)
+            dropped.forEach { counts.removeValue(forKey: $0) }
+            order.removeFirst(dropped.count)
+        }
+        defaults?.set(order.map { [$0, counts[$0]!] }, forKey: Self.key)
+    }
+
+    static func == (a: ReadLog, b: ReadLog) -> Bool { a.order == b.order && a.counts == b.counts }
+}

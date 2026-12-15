@@ -130,7 +130,7 @@ struct UnreadEnvelope: Decodable, Sendable {
 
 struct NotificationItem: Decodable, Sendable, Hashable, Identifiable {
     let id: Int
-    let viewed: Bool
+    var viewed: Bool
     let comment_id: Int?
     let floor_id: Int?
     let created_at: String
