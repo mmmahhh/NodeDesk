@@ -1,0 +1,187 @@
+// NodeDesk 页面脚本：注入隐藏网页视图的 .defaultClient 世界。
+// 只做三件事：同源请求（safeURL/request）、页面解析（parseFeed/parsePost）、正文清洗（sanitize）。
+(() => {
+  const ORIGIN = 'https://www.nodeseek.com';
+  const fail = (code) => { throw new Error(code); };
+
+  // R3：拒绝反斜杠、控制字符、协议相对路径；解析后核对 origin
+  function safeURL(path) {
+    if (typeof path !== 'string' || !/^\/(?!\/)/.test(path) || /[\\\x00-\x1f\x7f]/.test(path)) fail('BAD_PATH');
+    const url = new URL(path, ORIGIN);
+    if (url.origin !== ORIGIN) fail('BAD_PATH');
+    return url.href;
+  }
+
+  const TEMP_SCRIPT = /<script id="temp-script" type="application\/json">([^<]+)<\/script>/;
+  // 站点 JS 会删掉 temp-script，只能从原始 HTML 用正则取
+  function decodeConfig(html) {
+    const m = TEMP_SCRIPT.exec(html);
+    if (!m) return null;
+    const bytes = Uint8Array.from(atob(m[1].trim()), c => c.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes));
+  }
+  const num = (s) => parseInt(String(s ?? '').replace(/[^\d]/g, ''), 10) || 0;
+
+  // 站点 user 对象字段未在登录态实测（Task 10），这里归一成 member_id / member_name
+  function normalizeUser(u) {
+    if (!u || typeof u !== 'object') return null;
+    const id = u.member_id ?? u.uid ?? u.id;
+    const name = u.member_name ?? u.name ?? u.username;
+    return (typeof id === 'number' && typeof name === 'string') ? { member_id: id, member_name: name } : null;
+  }
+
+  // R5：正文白名单清洗
+  const ALLOWED = new Set(['P','A','IMG','PRE','CODE','BLOCKQUOTE','UL','OL','LI','TABLE','THEAD','TBODY','TR','TH','TD',
+    'H1','H2','H3','H4','H5','H6','STRONG','EM','B','I','DEL','S','BR','HR','SPAN','DIV','SUP','SUB','DETAILS','SUMMARY','VIDEO','SOURCE']);
+  const DROP = new Set(['SCRIPT','STYLE','IFRAME','FRAME','FRAMESET','OBJECT','EMBED','FORM','INPUT','BUTTON','TEXTAREA','SELECT',
+    'BASE','META','LINK','SVG','MATH','TEMPLATE','NOSCRIPT','AUDIO','CANVAS']);
+  const ATTRS = { A: ['href','title'], IMG: ['src','alt','title','width','height','class'], VIDEO: ['src','controls','poster'],
+    SOURCE: ['src','type'], TD: ['colspan','rowspan'], TH: ['colspan','rowspan'],
+    CODE: ['class'], PRE: ['class'], SPAN: ['class'], DIV: ['class'] };
+  const URL_ATTRS = new Set(['href','src','poster']);
+  function okURL(value, isMedia) {
+    const v = String(value).trim();
+    if (isMedia && /^data:image\/(png|gif|jpeg|webp);base64,/i.test(v)) return true;
+    try {
+      const u = new URL(v, ORIGIN);
+      return u.protocol === 'https:' || u.protocol === 'http:';
+    } catch { return false; }
+  }
+  function sanitize(root) {
+    // 先删整棵危险子树，再处理其余元素（从后往前，保证展开未知标签时子节点仍会被检查）
+    root.querySelectorAll([...DROP].join(',')).forEach(el => el.remove());
+    const all = [...root.querySelectorAll('*')].reverse();
+    for (const el of all) {
+      if (!ALLOWED.has(el.tagName)) { el.replaceWith(...el.childNodes); continue; }
+      const keep = ATTRS[el.tagName] || [];
+      for (const a of [...el.attributes]) {
+        const name = a.name.toLowerCase();
+        if (!keep.includes(name)) { el.removeAttribute(a.name); continue; }
+        if (URL_ATTRS.has(name) && !okURL(a.value, el.tagName !== 'A')) { el.removeAttribute(a.name); continue; }
+        if (name === 'class') {
+          const cls = a.value.split(/\s+/).filter(c => /^[\w-]{1,40}$/.test(c)).join(' ');
+          if (cls) el.setAttribute('class', cls); else el.removeAttribute('class');
+        }
+      }
+    }
+    return root.innerHTML;
+  }
+
+  function parseFeed(html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const lists = doc.querySelectorAll('ul.post-list:not(.topic-carousel-panel)');
+    const config = decodeConfig(html);
+    if (!lists.length || !config) fail('STRUCTURE');
+    const seen = new Set(), pinned = [], normal = [];
+    lists.forEach(ul => ul.querySelectorAll(':scope > li.post-list-item').forEach(li => {
+      const a = li.querySelector('.post-title a[href^="/post-"]');
+      const id = /\/post-(\d+)-/.exec(a?.getAttribute('href') || '')?.[1];
+      const author = li.querySelector('.info-author a');
+      if (!id || !author) fail('STRUCTURE'); // 有条目但关键结构变了，不能静默变成空列表
+      if (seen.has(id)) return;
+      seen.add(id);
+      const cat = li.querySelector('a.post-category');
+      const time = li.querySelector('.info-last-comment-time time');
+      const title = li.querySelector('.post-title');
+      const item = {
+        postId: num(id), title: a.textContent.trim(),
+        authorUid: num(/\/space\/(\d+)/.exec(author.getAttribute('href') || '')?.[1] ?? li.querySelector('img[data-uid]')?.getAttribute('data-uid')),
+        authorName: author.textContent.trim(),
+        views: num(li.querySelector('.info-views span')?.textContent),
+        comments: num(li.querySelector('.info-comments-count span')?.textContent),
+        lastCommenter: li.querySelector('.info-last-commenter a')?.textContent.trim() || null,
+        lastActiveISO: time?.getAttribute('datetime') || null,
+        lastActiveText: (time?.textContent || '').trim(),
+        categoryKey: /\/categories\/([^/?#]+)/.exec(cat?.getAttribute('href') || '')?.[1] || '',
+        categoryName: (cat?.textContent || '').trim(),
+        isPinned: !!title?.querySelector('[title="置顶"]'),
+        isAward: !!title?.querySelector('[title="精华"], use[href="#diamonds"]'),
+      };
+      (item.isPinned ? pinned : normal).push(item);
+    }));
+    let maxPage = 1, currentPage = 1;
+    doc.querySelectorAll('.nsk-pager .pager-pos').forEach(e => { maxPage = Math.max(maxPage, num(e.textContent)); });
+    const cur = doc.querySelector('.nsk-pager .pager-cur');
+    if (cur) currentPage = num(cur.textContent) || 1;
+    return {
+      items: [...pinned, ...normal], currentPage, maxPage,
+      config: {
+        pageType: config.pageType ?? null, user: normalizeUser(config.user),
+        allCategory: Array.isArray(config.allCategory)
+          ? config.allCategory.map(c => ({ key: c.key, cn_text: c.cn_text, adminOnly: !!c.adminOnly })) : null,
+        commmentPerPage: config.commmentPerPage ?? null,
+      },
+    };
+  }
+
+  function parsePost(html, expectedPostId) {
+    const cfg = decodeConfig(html);
+    const p = cfg?.postData;
+    if (!p || !Array.isArray(p.comments) || !p.op) fail('STRUCTURE');
+    if (expectedPostId && p.postId !== expectedPostId) fail('STRUCTURE');
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const byId = new Map();
+    doc.querySelectorAll('.content-item[data-comment-id]').forEach(el => {
+      const art = el.querySelector('article.post-content');
+      if (art) byId.set(num(el.getAttribute('data-comment-id')), sanitize(art));
+    });
+    const comments = p.comments.map(c => {
+      const body = byId.get(c.commentId);
+      if (body === undefined && !c.blocked) fail('STRUCTURE');
+      return {
+        commentId: c.commentId, floor: c.floorIndex, pinned: !!c.pined, hot: !!c.hot,
+        poster: { uid: c.poster.uid, name: c.poster.name, avatar: c.poster.avatar || `/avatar/${c.poster.uid}.png`,
+                  isOp: !!c.poster.isOp, isMe: !!c.poster.isMe },
+        createdISO: c.time?.createdDate || null, createdText: c.time?.createdDateRel || '',
+        markdown: c.markdown || '', html: body ?? '',
+        upvotes: c.upvoteCount || 0, likes: c.likeCount || 0, blocked: !!c.blocked,
+      };
+    });
+    return {
+      postId: p.postId, title: p.title, category: p.category ?? null, categoryWord: p.categoryWord ?? null,
+      page: p.postPage || 1, pageCount: Math.max(1, p.postPageCount || 1), perPage: cfg.commmentPerPage || 10,
+      views: num(p.views), locked: !!p.locked, op: { uid: p.op.uid, name: p.op.name },
+      comments, user: normalizeUser(cfg.user),
+    };
+  }
+
+  // R8：每个请求一个 id，可单独 abort
+  const inflight = new Map();
+  const REQUEST_TIMEOUT_MS = 20000;
+  async function request(id, path, method = 'GET', bodyText = null, headers = {}) {
+    const url = safeURL(path);
+    const ctl = new AbortController();
+    inflight.set(id, ctl);
+    const timer = setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      // mode same-origin：跨源跳转在发出目标请求前失败；POST 不允许任何跳转
+      const opts = { method, mode: 'same-origin', credentials: 'same-origin', cache: 'no-store',
+        headers: { Accept: 'application/json, text/html;q=0.9', ...headers },
+        redirect: method === 'GET' ? 'follow' : 'error', signal: ctl.signal };
+      if (bodyText != null) { opts.body = bodyText; opts.headers['Content-Type'] = 'application/json'; }
+      const res = await fetch(url, opts);
+      if (new URL(res.url).origin !== ORIGIN) fail('BAD_PATH');
+      const text = await res.text();
+      const isJSON = (res.headers.get('Content-Type') || '').includes('application/json');
+      // 判定顺序参照 NS Connect ChallengeDetector：可用页面优先，不凭 Server: cloudflare 判断
+      const usable = isJSON || /id="nsk-body"|class="post-list"|class="post-content"|id="temp-script"/.test(text);
+      const challenge = !usable && (res.headers.get('cf-mitigated') === 'challenge' ||
+        /cf-chl|challenge-platform|Just a moment/i.test(text));
+      return { status: res.status, retryAfter: res.headers.get('Retry-After'), challenge,
+        loginRequired: !isJSON && text.includes('需要注册用户才能查看'), text };
+    } finally {
+      clearTimeout(timer);
+      inflight.delete(id);
+    }
+  }
+
+  // 验证流程里判断当前顶层页面是否已是正常站点页面
+  const isNormalPage = () => !!document.querySelector('#nsk-body, ul.post-list, article.post-content');
+
+  globalThis.NodeDesk = {
+    safeURL, request, parseFeed, parsePost, isNormalPage,
+    abort: (id) => { inflight.get(id)?.abort(); },
+    abortAll: () => { inflight.forEach(c => c.abort()); inflight.clear(); },
+    sanitizeHTML: (html) => sanitize(new DOMParser().parseFromString(html, 'text/html').body),
+  };
+})();
