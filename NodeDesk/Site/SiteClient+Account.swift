@@ -170,7 +170,7 @@ extension SiteClient {
         return o
     }
 
-    private func lenientGET(_ path: String) async throws -> [String: Any] {
+    func lenientGET(_ path: String) async throws -> [String: Any] {
         let raw = try await transport.http(path, method: "GET", body: nil, headers: [:])
         return try Self.decodeLenient(raw.text)
     }

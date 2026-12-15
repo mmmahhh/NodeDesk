@@ -16,6 +16,8 @@ struct ContentView: View {
         } content: {
             if app.selection == .inbox {
                 InboxListView(app: app, inbox: app.inbox)
+            } else if app.selection == .community {
+                CommunityView(app: app, model: app.community)
             } else {
                 FeedListView(app: app, feed: app.feed, reader: app.reader)
             }
@@ -38,7 +40,8 @@ struct ContentView: View {
         .overlay(alignment: .bottom) { statusBar }
         .onKeyPress(characters: ["j", "k"], phases: .down) { press in
             // 文本输入框会先吃掉按键，到这里说明焦点不在输入框
-            guard app.selection != .inbox else { return .ignored }
+            // 只在帖子列表里切换（收件箱、社区广场里没有对应的列表）
+            guard case .channel? = app.selection else { return .ignored }
             app.step(press.characters == "j" ? 1 : -1)
             return .handled
         }

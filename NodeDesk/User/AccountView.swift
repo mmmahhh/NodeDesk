@@ -266,7 +266,7 @@ struct AccountView: View {
 }
 
 /// 文字在前、图标在后（"下一页 >"）
-private struct TrailingIconLabelStyle: LabelStyle {
+struct TrailingIconLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 4) {
             configuration.title

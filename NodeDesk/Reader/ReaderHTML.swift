@@ -10,7 +10,7 @@ enum ReaderHTML {
 
     static func document(_ doc: ReaderDocument, dark: Bool, opOnly: Bool) -> String {
         let floors = opOnly ? doc.floors.filter(\.isOp) : doc.floors
-        let opName = doc.floors.first { $0.uid == doc.opUid }?.name
+        let op = doc.floors.first { $0.uid == doc.opUid }
 
         var out = """
         <!doctype html>
@@ -28,14 +28,15 @@ enum ReaderHTML {
         <h1>\(escape(doc.title))</h1>
 
         """
-        if let opName {
-            out += "<div class=\"op-info\">楼主 <span class=\"name\">\(escape(opName))</span></div>\n"
+        if let op {
+            out += "<div class=\"op-info\"><img class=\"avatar\" src=\"\(escape(op.avatarPath))\" alt=\"\">"
+                + "<span class=\"name\">\(escape(op.name))</span> 发布于 \(escape(op.timeText))</div>\n"
         }
         out += "</header>\n"
 
         for f in floors {
             out += """
-            <section id="f\(f.floor)" class="floor">
+            <section id="f\(f.floor)" class="floor\(f.floor == 0 ? " main" : "")">
             <div class="meta">
             <a class="user" href="nodedesk://user?floor=\(f.floor)"><img class="avatar" src="\(escape(f.avatarPath))" alt="">
             <span class="name">\(escape(f.name))</span></a>\(f.isOp ? "<span class=\"op-badge\">楼主</span>" : "")
@@ -43,7 +44,7 @@ enum ReaderHTML {
             <span class="floor-no">#\(f.floor)</span>
             </div>
             <article class="post-content">\(f.html)</article>
-            <div class="actions"><a href="nodedesk://quote?floor=\(f.floor)">引用</a><a href="nodedesk://reply?floor=\(f.floor)">回复</a>\(f.canVote ? voteLinks(f) : "")</div>
+            <div class="actions"><a class="act quote" href="nodedesk://quote?floor=\(f.floor)">引用</a><a class="act reply" href="nodedesk://reply?floor=\(f.floor)">回复</a>\(f.canVote ? voteLinks(f) : "")</div>
             </section>
 
             """
@@ -54,15 +55,15 @@ enum ReaderHTML {
 
     /// 已赞 / 已投喂的显示成高亮文字，进行中显示省略号，都不可点
     static func voteLinks(_ f: ReaderFloor) -> String {
-        func item(_ host: String, _ label: String, count: Int, done: Bool, pending: Bool) -> String {
+        func item(_ host: String, _ kind: String, _ label: String, count: Int, done: Bool, pending: Bool) -> String {
             let text = "\(label) \(count)"
-            if done { return "<span class=\"vote on\">\(text)</span>" }
-            if pending { return "<span class=\"vote\">\(label) …</span>" }
-            return "<a class=\"vote\" href=\"nodedesk://\(host)?floor=\(f.floor)\">\(text)</a>"
+            if done { return "<span class=\"vote \(kind) on\">\(text)</span>" }
+            if pending { return "<span class=\"vote \(kind)\">\(label) …</span>" }
+            return "<a class=\"vote \(kind)\" href=\"nodedesk://\(host)?floor=\(f.floor)\">\(text)</a>"
         }
         return "<span class=\"spacer\"></span>"
-            + item("upvote", "赞", count: f.upvotes, done: f.upvoted, pending: f.upvotePending)
-            + item("like", "鸡腿", count: f.likes, done: f.liked, pending: f.likePending)
+            + item("upvote", "up", "赞", count: f.upvotes, done: f.upvoted, pending: f.upvotePending)
+            + item("like", "like", "鸡腿", count: f.likes, done: f.liked, pending: f.likePending)
     }
 
     /// 文本和属性值转义：& < > " '

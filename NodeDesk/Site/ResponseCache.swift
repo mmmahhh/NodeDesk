@@ -6,18 +6,21 @@ final class ResponseCache {
     private struct Entry {
         let value: any Sendable
         let storedAt: Date
+        let ttl: TimeInterval
         var lastUsed: UInt64
     }
 
     @MainActor
     private final class Flight {
         let generation: Int
+        let ttl: TimeInterval
         var task: Task<Void, Never>?
         var waiters: [UUID: CheckedContinuation<any Sendable, Error>] = [:]
         var finished = false
 
-        init(generation: Int) {
+        init(generation: Int, ttl: TimeInterval) {
             self.generation = generation
+            self.ttl = ttl
         }
     }
 
@@ -37,10 +40,12 @@ final class ResponseCache {
 
     var count: Int { entries.count }
 
-    func value<T: Sendable>(_ key: String, force: Bool = false, load: @escaping @MainActor () async throws -> T) async throws -> T {
+    /// ttl：这一项的有效期，默认用缓存的统一值
+    func value<T: Sendable>(_ key: String, ttl: TimeInterval? = nil, force: Bool = false,
+                            load: @escaping @MainActor () async throws -> T) async throws -> T {
         // 已取消的调用不启动底层请求（否则没有等待者去取消它）
         try Task.checkCancellation()
-        if !force, var entry = entries[key], now().timeIntervalSince(entry.storedAt) < ttl, let v = entry.value as? T {
+        if !force, var entry = entries[key], now().timeIntervalSince(entry.storedAt) < entry.ttl, let v = entry.value as? T {
             clock += 1
             entry.lastUsed = clock
             entries[key] = entry
@@ -50,7 +55,7 @@ final class ResponseCache {
         if !force, let existing = flights[key], existing.generation == generation, !existing.finished {
             flight = existing
         } else {
-            flight = Flight(generation: generation)
+            flight = Flight(generation: generation, ttl: ttl ?? self.ttl)
             flights[key] = flight
             flight.task = Task { @MainActor [weak self] in
                 let result: Result<any Sendable, Error>
@@ -106,16 +111,16 @@ final class ResponseCache {
         if isCurrent { flights.removeValue(forKey: key) }
         // 只有未被失效、未被 force 顶替的请求才能写回
         if isCurrent, flight.generation == generation, case .success(let value) = result {
-            store(key, value)
+            store(key, value, ttl: flight.ttl)
         }
         let waiters = flight.waiters
         flight.waiters = [:]
         waiters.values.forEach { $0.resume(with: result) }
     }
 
-    private func store(_ key: String, _ value: any Sendable) {
+    private func store(_ key: String, _ value: any Sendable, ttl: TimeInterval) {
         clock += 1
-        entries[key] = Entry(value: value, storedAt: now(), lastUsed: clock)
+        entries[key] = Entry(value: value, storedAt: now(), ttl: ttl, lastUsed: clock)
         if entries.count > capacity, let oldest = entries.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key {
             entries.removeValue(forKey: oldest)
         }

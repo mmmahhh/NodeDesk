@@ -54,11 +54,16 @@ struct ReaderView: View {
                               floors: Set(doc.floors.map(\.floor)),
                               scrollTarget: reader.scrollTarget,
                               onAction: { handle($0, doc: doc) })
-                pager
+                if showsPager { pager }
                 Divider()
                 ComposerView(app: app, reader: reader, postId: postId, insert: $composerInsert)
             }
         }
+    }
+
+    /// 只有一页且全部加载完、没出错时不占地方
+    private var showsPager: Bool {
+        reader.pageCount > 1 || reader.pageError != nil || !reader.loadingPages.isEmpty
     }
 
     private var pager: some View {
@@ -97,7 +102,8 @@ struct ReaderView: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItemGroup {
+        // 导航（关闭、上一篇、下一篇）和帖子操作分成两组
+        ToolbarItemGroup(placement: .navigation) {
             Button { app.closeDetail() } label: { Label("关闭", systemImage: "xmark") }
                 .keyboardShortcut(.cancelAction)
                 .help("关闭（Esc）")
@@ -107,9 +113,12 @@ struct ReaderView: View {
             Button { app.step(1) } label: { Label("下一篇", systemImage: "chevron.down") }
                 .disabled(app.adjacentPost(1) == nil)
                 .help("下一篇（J）")
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
             Toggle(isOn: $reader.opOnly) { Label("只看楼主", systemImage: "person") }
                 .help("只看楼主")
             Button { reader.refresh() } label: { Label("刷新", systemImage: "arrow.clockwise") }
+                .help("刷新")
             Button {
                 guard app.user != nil else { app.showLogin = true; return }
                 reader.toggleCollected()
@@ -123,6 +132,7 @@ struct ReaderView: View {
                     NSWorkspace.shared.open(url)
                 }
             } label: { Label("在浏览器打开", systemImage: "safari") }
+                .help("在浏览器打开")
         }
     }
 

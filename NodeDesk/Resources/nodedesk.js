@@ -185,6 +185,7 @@
         categoryName: (cat?.textContent || '').trim(),
         isPinned: !!title?.querySelector('[title="置顶"]'),
         isAward: !!title?.querySelector('[title="精华"], use[href="#diamonds"]'),
+        isLocked: !!title?.querySelector('[title*="锁定"], use[href="#lock"], use[href="#locking"]'),
       };
       (item.isPinned ? pinned : normal).push(item);
     }));
@@ -266,11 +267,31 @@
     }
   }
 
+  // 合作商家 /providers、友站 /friends：返回 {name, href, uid}。图片有防盗链，站外加载不了，不取
+  const LINK_PAGES = {
+    providers: { root: '.nsk-providers', links: '.nsk-providers .provider a' },
+    friends: { root: '.nsk-friends', links: '.nsk-friends .friends-container a' },
+  };
+  function parseLinks(html, kind) {
+    const page = LINK_PAGES[kind];
+    if (!page) fail('BAD_PATH');
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    if (!doc.querySelector(page.root)) fail('STRUCTURE');
+    const out = [];
+    doc.querySelectorAll(page.links).forEach(a => {
+      const href = (a.getAttribute('href') || '').trim();
+      const uid = /^\/space\/(\d+)/.exec(href)?.[1];
+      const name = (a.querySelector('p')?.textContent || a.getAttribute('title') || '').trim();
+      if (href && name) out.push({ name, href, uid: uid ? num(uid) : null });
+    });
+    return out;
+  }
+
   // 验证流程里判断当前顶层页面是否已是正常站点页面
   const isNormalPage = () => !!document.querySelector('#nsk-body, ul.post-list, article.post-content');
 
   globalThis.NodeDesk = {
-    safeURL, request, parseFeed, parsePost, isNormalPage,
+    safeURL, request, parseFeed, parsePost, parseLinks, isNormalPage,
     abort: (id) => { inflight.get(id)?.abort(); },
     abortAll: () => { inflight.forEach(c => c.abort()); inflight.clear(); },
     sanitizeHTML: (html) => sanitize(new DOMParser().parseFromString(html, 'text/html').body),

@@ -5,6 +5,7 @@ enum BridgeScripts {
     static let http = "return JSON.stringify(await NodeDesk.request(id, path, method, body, headers));"
     static let parseFeed = "return JSON.stringify(NodeDesk.parseFeed(html));"
     static let parsePost = "return JSON.stringify(NodeDesk.parsePost(html, postId));"
+    static let parseLinks = "return JSON.stringify(NodeDesk.parseLinks(html, kind));"
     static let probe = "return typeof NodeDesk === 'object';"
     static let isNormalPage = "return typeof NodeDesk === 'object' && NodeDesk.isNormalPage();"
     static let abort = "NodeDesk.abort(id);"

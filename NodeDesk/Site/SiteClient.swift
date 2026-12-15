@@ -94,11 +94,11 @@ final class SiteClient {
         switch action {
         case .reply(let postId):
             return { $0.hasPrefix("post:\(postId):") || $0.hasPrefix("feed:") || $0.hasPrefix("search:")
-                || $0.hasPrefix("user:") || $0.hasPrefix("notif:") || $0 == "unread" }
+                || $0.hasPrefix("hot:") || $0.hasPrefix("user:") || $0.hasPrefix("notif:") || $0 == "unread" }
         case .vote(let postId), .collect(let postId):
             return { $0.hasPrefix("post:\(postId):") }
         case .newDiscussion:
-            return { $0.hasPrefix("feed:") || $0.hasPrefix("search:") || $0.hasPrefix("user:") }
+            return { $0.hasPrefix("feed:") || $0.hasPrefix("search:") || $0.hasPrefix("hot:") || $0.hasPrefix("user:") }
         case .follow(let uid):
             return { $0 == "user:\(uid):info" }
         case .markViewed(let kind):

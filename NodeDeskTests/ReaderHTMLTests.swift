@@ -67,8 +67,8 @@ struct ReaderHTMLTests {
         var b = floor(2, uid: 3)
         b.canVote = false
         let html = ReaderHTML.document(doc([a, b]), dark: false, opOnly: false)
-        #expect(html.contains("<span class=\"vote on\">赞 5</span>"))
-        #expect(html.contains("<span class=\"vote\">鸡腿 …</span>"))
+        #expect(html.contains("<span class=\"vote up on\">赞 5</span>"))
+        #expect(html.contains("<span class=\"vote like\">鸡腿 …</span>"))
         #expect(!html.contains("nodedesk://upvote?floor=1") && !html.contains("nodedesk://like?floor=1"))
         #expect(!html.contains("nodedesk://upvote?floor=2"))
     }

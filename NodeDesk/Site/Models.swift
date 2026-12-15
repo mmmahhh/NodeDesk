@@ -16,6 +16,8 @@ struct FeedItem: Decodable, Sendable, Hashable, Identifiable {
     let categoryName: String
     let isPinned: Bool
     let isAward: Bool
+    /// 锁定（只读）；老数据没有这个字段
+    var isLocked: Bool? = nil
 
     var id: Int { postId }
 }

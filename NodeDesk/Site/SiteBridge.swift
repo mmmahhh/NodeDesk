@@ -8,6 +8,7 @@ protocol SiteTransport: AnyObject {
     func http(_ path: String, method: String, body: Data?, headers: [String: String]) async throws -> HTTPRaw
     func parseFeed(_ html: String) async throws -> FeedPage
     func parsePost(_ html: String, postId: Int) async throws -> PostPage
+    func parseLinks(_ html: String, kind: LinkPage) async throws -> [SiteLink]
 }
 
 /// 隐藏 WKWebView：在站点页面的 .defaultClient 世界里 fetch + 解析。
@@ -114,6 +115,10 @@ final class SiteBridge: NSObject, ObservableObject, SiteTransport {
 
     func parsePost(_ html: String, postId: Int) async throws -> PostPage {
         try decode(try await evaluate(BridgeScripts.parsePost, args: ["html": html, "postId": postId]))
+    }
+
+    func parseLinks(_ html: String, kind: LinkPage) async throws -> [SiteLink] {
+        try decode(try await evaluate(BridgeScripts.parseLinks, args: ["html": html, "kind": kind.rawValue]))
     }
 
     // MARK: - 请求执行

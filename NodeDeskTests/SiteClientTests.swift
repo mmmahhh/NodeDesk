@@ -15,6 +15,8 @@ final class FakeTransport: SiteTransport {
     var responses: [String: String] = [:]   // path -> response text
     var errors: [String: Error] = [:]       // path -> 抛出的错误
     var postPage: PostPage?
+    var feedItems: [String: [FeedItem]] = [:]   // 响应文本 -> parseFeed 返回的帖子
+    var feedMaxPage = 1
 
     func http(_ path: String, method: String, body: Data?, headers: [String: String]) async throws -> HTTPRaw {
         calls.append(Call(path: path, method: method, body: body.map { String(decoding: $0, as: UTF8.self) }, csrf: headers["csrf-token"]))
@@ -24,13 +26,17 @@ final class FakeTransport: SiteTransport {
     }
 
     func parseFeed(_ html: String) async throws -> FeedPage {
-        FeedPage(items: [], currentPage: 1, maxPage: 1, config: SiteConfig(pageType: "list", user: nil, allCategory: nil, commmentPerPage: 10))
+        FeedPage(items: feedItems[html] ?? [], currentPage: 1, maxPage: feedMaxPage,
+                 config: SiteConfig(pageType: "list", user: nil, allCategory: nil, commmentPerPage: 10))
     }
 
     func parsePost(_ html: String, postId: Int) async throws -> PostPage {
         guard let postPage else { throw SiteError.structureChanged }
         return postPage
     }
+
+    var links: [SiteLink] = []
+    func parseLinks(_ html: String, kind: LinkPage) async throws -> [SiteLink] { links }
 }
 
 @MainActor

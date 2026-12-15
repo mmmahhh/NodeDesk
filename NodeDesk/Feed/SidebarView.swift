@@ -8,20 +8,26 @@ struct SidebarView: View {
     @State private var showAccount = false
 
     var body: some View {
-        List(selection: $app.selection) {
-            Section("频道") {
-                row("全部讨论", icon: "globe").tag(SidebarItem.channel("all"))
-                row("精品推荐", icon: "sparkle").tag(SidebarItem.channel("award"))
-            }
-            Section("版块") {
-                ForEach(app.categories) { category in
-                    dotRow(category.cn_text, color: Self.color(for: category.key)).tag(SidebarItem.channel(category.key))
+        // 顶部、底部和列表分开排：用 safeAreaInset 时列表会滚到底栏下面，和按钮叠在一起
+        VStack(spacing: 0) {
+            header
+            List(selection: $app.selection) {
+                Section("频道") {
+                    row("全部讨论", icon: "globe", color: .blue).tag(SidebarItem.channel("all"))
+                    row("精品推荐", icon: "star.fill", color: .yellow).tag(SidebarItem.channel("award"))
+                    row("热门榜单", icon: "flame.fill", color: .orange).tag(SidebarItem.channel(FeedModel.hotChannel))
+                    row("抽奖福利", icon: "gift.fill", color: .pink).tag(SidebarItem.channel(FeedModel.lotteryChannel))
+                    row("社区广场", icon: "person.2.fill", color: .teal).tag(SidebarItem.community)
+                }
+                Section("版块") {
+                    ForEach(app.categories) { category in
+                        dotRow(category.cn_text, color: Self.color(for: category.key)).tag(SidebarItem.channel(category.key))
+                    }
                 }
             }
+            .listStyle(.sidebar)
+            footer
         }
-        .listStyle(.sidebar)
-        .safeAreaInset(edge: .top, spacing: 0) { header }
-        .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 300)
     }
 
@@ -45,7 +51,7 @@ struct SidebarView: View {
 
     private var footer: some View {
         VStack(spacing: 8) {
-            Divider()
+            Divider().padding(.horizontal, -12)
             HStack {
                 Button { app.selection = .inbox } label: {
                     Image(systemName: app.selection == .inbox ? "bell.fill" : "bell")
@@ -74,6 +80,7 @@ struct SidebarView: View {
             }
             .buttonStyle(.borderless)
             .font(.system(size: 15))
+            .foregroundStyle(.secondary)
             .padding(.horizontal, 22)
             accountCard
         }
@@ -114,24 +121,21 @@ struct SidebarView: View {
 
     // MARK: 行
 
-    /// 单色小图标，和 Linear 风格的侧栏一致
-    private func row(_ title: String, icon: String) -> some View {
+    /// 频道：彩色小方块图标（和账户菜单同一种样式），宽度固定保证文字对齐
+    private func row(_ title: String, icon: String, color: Color) -> some View {
         Label {
             Text(title)
         } icon: {
-            Image(systemName: icon)
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .frame(width: 18)
+            IconTile(systemName: icon, color: color, size: 20).frame(width: 22)
         }
     }
 
-    /// 版块：彩色圆点
+    /// 版块：彩色圆点，和频道图标同宽
     private func dotRow(_ title: String, color: Color) -> some View {
         Label {
             Text(title)
         } icon: {
-            RoundedRectangle(cornerRadius: 2.5).fill(color).frame(width: 9, height: 9).frame(width: 18)
+            Circle().fill(color.gradient).frame(width: 8, height: 8).frame(width: 22)
         }
     }
 
@@ -185,8 +189,10 @@ private struct SidebarSearchField: View {
         .background(RoundedRectangle(cornerRadius: 7).fill(.background.opacity(0.6)))
         .overlay(RoundedRectangle(cornerRadius: 7).stroke(.separator))
         .onChange(of: text) { _, value in
-            // 清空了：回到原频道
-            if value.isEmpty, feed.query != nil { feed.search("") }
+            // 清空了：回到原频道。不在帖子列表时只清掉搜索词，不在后台加载（回到频道时会重新加载）
+            if value.isEmpty, feed.query != nil {
+                if app.isOnFeed { feed.search("") } else { feed.clearSearch() }
+            }
         }
         .onChange(of: feed.query) { _, query in if query == nil { text = "" } }
         .onChange(of: app.searchFocusToken) { _, _ in focused = true }

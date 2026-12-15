@@ -9,8 +9,9 @@ struct FeedListView: View {
         let visible = feed.visibleItems(keeping: app.detail == .post ? reader.postId : nil)
         let hidden = feed.items.count - visible.count
         List(selection: selectionBinding) {
-            ForEach(visible) { item in
-                FeedRow(item: item, showCategory: feed.query != nil || feed.category == "all" || feed.category == "award",
+            ForEach(Array(visible.enumerated()), id: \.element.postId) { index, item in
+                FeedRow(item: item, showCategory: feed.query != nil || ["all", "award", FeedModel.hotChannel, FeedModel.lotteryChannel].contains(feed.category),
+                        rank: feed.isHot ? index + 1 : nil, ended: feed.isLottery && Lottery.isEnded(item),
                         newReplies: feed.newReplies(item), prefetch: { await app.client.prefetch(postId: item.postId) },
                         openAuthor: { app.openUser(item.authorUid) })
                     .tag(item.postId)
@@ -24,19 +25,40 @@ struct FeedListView: View {
         // 排序放在列表上方而不是工具栏：工具栏有搜索框后放不下，会被挤进溢出菜单
         .safeAreaInset(edge: .top, spacing: 0) {
             HStack(spacing: 8) {
-                Picker("排序", selection: Binding(get: { feed.sort }, set: { feed.setSort($0) })) {
-                    Text("回复").tag(FeedSort.reply)
-                    Text("发布").tag(FeedSort.postTime)
+                if feed.isHot {
+                    Picker("时间范围", selection: Binding(get: { feed.hotRange }, set: { feed.setHotRange($0) })) {
+                        ForEach(HotRange.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .help("按回复、浏览和活跃时间综合排名")
+                } else {
+                    Picker("排序", selection: Binding(get: { feed.sort }, set: { feed.setSort($0) })) {
+                        Text("回复").tag(FeedSort.reply)
+                        Text("发布").tag(FeedSort.postTime)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .help("按最后回复或发布时间排序")
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .help("按最后回复或发布时间排序")
                 Spacer()
-                Toggle("藏已出", isOn: $feed.hideSold)
-                    .help("隐藏标题里写着已出、已售、已收等的帖子")
-                Toggle("只看未读", isOn: $feed.unreadOnly)
-                    .help("隐藏读过且没有新回复的帖子（置顶除外，搜索时不生效）")
+                if feed.isLottery {
+                    Picker("状态", selection: $feed.lotteryStatus) {
+                        ForEach(LotteryStatus.allCases) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .help("按标题里的已开奖、已结束等字样和帖子是否锁定判断")
+                } else {
+                    Toggle("藏已出", isOn: $feed.hideSold)
+                        .help("隐藏标题里写着已出、已售、已收等的帖子")
+                }
+                if !feed.isHot {
+                    Toggle("只看未读", isOn: $feed.unreadOnly)
+                        .help("隐藏读过且没有新回复的帖子（置顶除外，搜索时不生效）")
+                }
             }
             .toggleStyle(.button)
             .controlSize(.small)
@@ -70,9 +92,9 @@ struct FeedListView: View {
                 Button("重试") { feed.retry() }
             }
             .frame(maxWidth: .infinity)
-        case .idle where hidden > 0 && feed.hasMore && !isEmpty:
+        case .idle where (hidden > 0 || feed.isLottery) && feed.hasMore && !isEmpty:
             // 新加载的一页可能全被过滤，最后一行不会再次出现：给个按钮接着翻
-            Button("已隐藏 \(hidden) 条 · 加载更多") { feed.loadMore() }
+            Button(hidden > 0 ? "已隐藏 \(hidden) 条 · 加载更多" : "加载更多") { feed.loadMore() }
                 .buttonStyle(.link)
                 .frame(maxWidth: .infinity)
         default:
@@ -88,7 +110,11 @@ struct FeedListView: View {
                 Text("已隐藏 \(hidden) 条")
             } actions: {
                 if feed.hasMore { Button("加载更多") { feed.loadMore() } }
-                Button("显示全部") { feed.hideSold = false; feed.unreadOnly = false }
+                Button("显示全部") {
+                    feed.hideSold = false
+                    feed.unreadOnly = false
+                    feed.lotteryStatus = .all
+                }
             }
         } else if feed.items.isEmpty {
             switch feed.phase {
@@ -104,7 +130,13 @@ struct FeedListView: View {
                     if feed.query != nil, app.user == nil { Button("登录") { app.showLogin = true } }
                 }
             default:
-                if let query = feed.query {
+                if feed.isLottery, feed.hasMore {
+                    ContentUnavailableView {
+                        Label("这一页没有抽奖帖", systemImage: "gift")
+                    } actions: {
+                        Button("加载更多") { feed.loadMore() }
+                    }
+                } else if let query = feed.query {
                     ContentUnavailableView.search(text: query)
                 } else {
                     ContentUnavailableView("暂无帖子", systemImage: "tray")
@@ -119,6 +151,10 @@ private struct FeedRow: View {
 
     let item: FeedItem
     let showCategory: Bool
+    /// 热门榜单的名次
+    let rank: Int?
+    /// 抽奖已结束
+    let ended: Bool
     let newReplies: Int?
     let prefetch: () async -> Void
     let openAuthor: () -> Void
@@ -127,7 +163,9 @@ private struct FeedRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
+                if let rank { RankBadge(rank: rank) }
                 if showCategory { Tag(text: item.categoryName, color: .secondary) }
+                if ended { Tag(text: "已结束", color: .secondary) }
                 if item.isPinned { Tag(text: "置顶", color: .orange) }
                 if item.isAward { Tag(text: "精华", color: .yellow) }
                 Text(TimeText.relative(iso: item.lastActiveISO, fallback: item.lastActiveText)).font(.caption).foregroundStyle(.secondary)
@@ -190,5 +228,25 @@ struct Tag: View {
             .padding(.vertical, 1)
             .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
             .foregroundStyle(color == .secondary ? Color.secondary : color)
+    }
+}
+
+/// 热门名次：前三名着色
+private struct RankBadge: View {
+    let rank: Int
+
+    var body: some View {
+        let color: Color = switch rank {
+        case 1: .red
+        case 2: .orange
+        case 3: .yellow
+        default: .secondary
+        }
+        Text("\(rank)")
+            .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+            .foregroundStyle(rank <= 3 ? .white : .secondary)
+            .frame(minWidth: 18, minHeight: 16)
+            .background(RoundedRectangle(cornerRadius: 4).fill(rank <= 3 ? AnyShapeStyle(color.gradient) : AnyShapeStyle(.quaternary)))
+            .accessibilityLabel("第 \(rank) 名")
     }
 }

@@ -3,6 +3,8 @@ import Foundation
 @MainActor
 protocol FeedSource: AnyObject {
     func feed(category: String, sort: FeedSort, page: Int, query: String?, force: Bool) async throws -> FeedPage
+    func hot(range: HotRange, force: Bool) async throws -> FeedPage
+    func lottery(sort: FeedSort, page: Int, force: Bool) async throws -> FeedPage
 }
 
 extension SiteClient: FeedSource {}
@@ -18,6 +20,11 @@ final class FeedModel: ObservableObject {
     static let sortKey = "feedSort"
     static let hideSoldKey = "feedHideSold"
     static let unreadOnlyKey = "feedUnreadOnly"
+    static let hotRangeKey = "feedHotRange"
+    static let lotteryStatusKey = "feedLotteryStatus"
+    /// 不是站点版块的虚拟频道
+    static let hotChannel = "hot"
+    static let lotteryChannel = "lottery"
     /// 标题里的"已出 / 已售 / 已收……"（取自 nodeseek-modern-board）；前后要是空白、括号或首尾，"出售"之类不会命中
     static let soldPattern = #"(?:^|[\s\[【(（])(?:已出|已售|已收|已满|满了|已结|结束|已交易|出完了?|收到了?|出掉)(?:[\s\]】)）]|$)"#
 
@@ -30,6 +37,8 @@ final class FeedModel: ObservableObject {
     @Published private(set) var readLog: ReadLog
     @Published var hideSold: Bool { didSet { defaults.set(hideSold, forKey: Self.hideSoldKey) } }
     @Published var unreadOnly: Bool { didSet { defaults.set(unreadOnly, forKey: Self.unreadOnlyKey) } }
+    @Published private(set) var hotRange: HotRange
+    @Published var lotteryStatus: LotteryStatus { didSet { defaults.set(lotteryStatus.rawValue, forKey: Self.lotteryStatusKey) } }
     private(set) var nextPage = 1
     private(set) var maxPage = 1
 
@@ -46,6 +55,19 @@ final class FeedModel: ObservableObject {
         readLog = ReadLog(defaults: defaults)
         hideSold = defaults.bool(forKey: Self.hideSoldKey)
         unreadOnly = defaults.bool(forKey: Self.unreadOnlyKey)
+        hotRange = defaults.string(forKey: Self.hotRangeKey).flatMap(HotRange.init) ?? .h24
+        lotteryStatus = defaults.string(forKey: Self.lotteryStatusKey).flatMap(LotteryStatus.init) ?? .active
+    }
+
+    /// 正在看热门榜单 / 抽奖福利（搜索时不算）
+    var isHot: Bool { category == Self.hotChannel && query == nil }
+    var isLottery: Bool { category == Self.lotteryChannel && query == nil }
+
+    func setHotRange(_ range: HotRange) {
+        guard range != hotRange else { return }
+        hotRange = range
+        defaults.set(range.rawValue, forKey: Self.hotRangeKey)
+        if isHot { reload() }
     }
 
     var hasMore: Bool { nextPage <= maxPage }
@@ -72,6 +94,11 @@ final class FeedModel: ObservableObject {
         return true
     }
 
+    /// 只清搜索词、不加载（列表当前不可见时用）
+    func clearSearch() {
+        query = nil
+    }
+
     func setSort(_ sort: FeedSort) {
         guard sort != self.sort else { return }
         self.sort = sort
@@ -94,11 +121,20 @@ final class FeedModel: ObservableObject {
 
     func loadMore() {
         // 刷新失败时不自动翻页，否则失败的第 1 页被跳过；等用户点重试
-        guard hasMore, !items.isEmpty, lastFailed?.page != 1 else { return }
+        // 抽奖页在客户端过滤，可能整页为空但后面还有：第 1 页加载过就允许翻
+        guard hasMore, !items.isEmpty || (isLottery && nextPage > 1), lastFailed?.page != 1 else { return }
         switch phase {
         case .loading, .loadingMore: return
         default: load(page: nextPage, force: false)
         }
+    }
+
+    /// 离开帖子频道：停掉在途请求（热门采样剩下的批次不再发），回来时会重新加载
+    func stop() {
+        loadToken += 1
+        task?.cancel()
+        task = nil
+        if phase == .loading || phase == .loadingMore { phase = .idle }
     }
 
     /// 重放失败的那次请求（页码和 force 都不变）
@@ -115,17 +151,22 @@ final class FeedModel: ObservableObject {
         title.range(of: soldPattern, options: .regularExpression) != nil
     }
 
-    var isFiltering: Bool { hideSold || (unreadOnly && query == nil) }
+    private var hidesSold: Bool { hideSold && !isLottery }
+    private var hidesRead: Bool { unreadOnly && query == nil && !isHot }
+    private var filtersLottery: Bool { isLottery && lotteryStatus != .all }
+
+    var isFiltering: Bool { hidesSold || hidesRead || filtersLottery }
 
     /// 过滤后的列表。keeping：当前打开的帖子永远保留（打开就记为已读，否则会立刻从列表消失）。
-    /// 只看未读：置顶不藏，搜索结果不按已读过滤。
+    /// 藏已出：抽奖里不生效。只看未读：置顶不藏，搜索和热门不按已读过滤（和脚本一致）。
     func visibleItems(keeping postId: Int?) -> [FeedItem] {
         guard isFiltering else { return items }
-        let byRead = unreadOnly && query == nil
+        let wantEnded = lotteryStatus == .ended
         return items.filter { item in
             if item.postId == postId { return true }
-            if hideSold, Self.isSold(item.title) { return false }
-            if byRead, !item.isPinned, newReplies(item) == 0 { return false }
+            if hidesSold, Self.isSold(item.title) { return false }
+            if hidesRead, !item.isPinned, newReplies(item) == 0 { return false }
+            if filtersLottery, Lottery.isEnded(item) != wantEnded { return false }
             return true
         }
     }
@@ -141,10 +182,15 @@ final class FeedModel: ObservableObject {
         task?.cancel()
         phase = page == 1 ? .loading : .loadingMore
         lastFailed = nil
-        let category = category, sort = sort, query = query
+        let category = category, sort = sort, query = query, hotRange = hotRange
         task = Task { [weak self, source] in
             do {
-                let result = try await source.feed(category: category, sort: sort, page: page, query: query, force: force)
+                let result: FeedPage
+                switch (query, category) {
+                case (nil, Self.hotChannel): result = try await source.hot(range: hotRange, force: force)
+                case (nil, Self.lotteryChannel): result = try await source.lottery(sort: sort, page: page, force: force)
+                default: result = try await source.feed(category: category, sort: sort, page: page, query: query, force: force)
+                }
                 guard let self, token == self.loadToken else { return }
                 self.apply(result, page: page)
             } catch {

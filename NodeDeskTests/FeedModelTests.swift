@@ -21,6 +21,18 @@ final class FakeFeedSource: FeedSource {
         return try await withCheckedThrowingContinuation { pending.append($0) }
     }
 
+    func hot(range: HotRange, force: Bool) async throws -> FeedPage {
+        requests.append(.init(category: "hot:\(range.rawValue)", sort: .reply, page: 1, force: force))
+        queries.append(nil)
+        return try await withCheckedThrowingContinuation { pending.append($0) }
+    }
+
+    func lottery(sort: FeedSort, page: Int, force: Bool) async throws -> FeedPage {
+        requests.append(.init(category: "lottery", sort: sort, page: page, force: force))
+        queries.append(nil)
+        return try await withCheckedThrowingContinuation { pending.append($0) }
+    }
+
     var waiting: Int { pending.count }
 
     func complete(_ index: Int = 0, ids: [Int], maxPage: Int = 5) {

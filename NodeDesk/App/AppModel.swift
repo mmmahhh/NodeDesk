@@ -6,6 +6,7 @@ import WebKit
 enum SidebarItem: Hashable {
     case channel(String)
     case inbox
+    case community
 }
 
 enum DetailItem: Equatable {
@@ -48,6 +49,7 @@ final class AppModel: ObservableObject {
     let inbox: InboxModel
     let users: UserModel
     let account: AccountModel
+    let community: CommunityModel
 
     @Published private(set) var sessionID = 0
     @Published private(set) var user: CurrentUser?
@@ -96,6 +98,7 @@ final class AppModel: ObservableObject {
         inbox = InboxModel(source: client)
         users = UserModel(source: client)
         account = AccountModel(source: client)
+        community = CommunityModel(source: client)
         uploads = ImageUploadModel()
         compose = ComposeModel(source: client)
         appearance = UserDefaults.standard.string(forKey: Self.appearanceKey).flatMap(Appearance.init) ?? .system
@@ -131,6 +134,8 @@ final class AppModel: ObservableObject {
         switch key {
         case "all": "全部讨论"
         case "award": "精品推荐"
+        case FeedModel.hotChannel: "热门榜单"
+        case FeedModel.lotteryChannel: "抽奖福利"
         default: categories.first { $0.key == key }?.cn_text ?? key
         }
     }
@@ -208,13 +213,16 @@ final class AppModel: ObservableObject {
         compose.reset()
         poller.reset()
         account.reset()
+        community.reset()
+        if selection == .community { community.load() }
         if detail == .user || detail == .account { detail = .none }
         // 访客时打开的帖子带的是访客态（未赞、未收藏）：按新会话重新打开
         if detail == .post, let id = reader.postId { reader.open(postId: id) }
         users.close()
         apply(config)
         startPolling()
-        feed.refresh()
+        // 不在帖子频道时不刷新隐藏的列表（热门要采样多页）；回到频道时会重新加载
+        if isOnFeed { feed.refresh() }
     }
 
     func signOut() async {
@@ -229,6 +237,7 @@ final class AppModel: ObservableObject {
         reader.reset()
         users.close()
         account.reset()
+        community.reset()
         uploads.cancelAll()
         compose.reset()
         if detail != .none { detail = .none }
@@ -248,7 +257,7 @@ final class AppModel: ObservableObject {
             statusMessage = SiteError.from(error).localizedDescription
         }
         isSigningOut = false
-        feed.reload()
+        if isOnFeed { feed.reload() }
         await refreshAccount()
     }
 
@@ -277,13 +286,21 @@ final class AppModel: ObservableObject {
 
     // MARK: - 导航
 
+    var isOnFeed: Bool {
+        if case .channel? = selection { true } else { false }
+    }
+
     private func selectionChanged(from old: SidebarItem?) {
         guard selection != old else { return }
         switch selection {
         case .channel(let key)?:
             feed.select(category: key)
         case .inbox?:
+            feed.stop()
             inbox.load(inbox.tab)
+        case .community?:
+            feed.stop()
+            community.load()
         case nil:
             break
         }
@@ -353,6 +370,7 @@ final class AppModel: ObservableObject {
     func refresh() {
         switch selection {
         case .inbox?: inbox.load(inbox.tab)
+        case .community?: community.load(force: true)
         default: feed.refresh()
         }
         if detail == .post { reader.refresh() }
