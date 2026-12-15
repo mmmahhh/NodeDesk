@@ -60,12 +60,20 @@ struct ComposerView: View {
             TextEditor(text: text)
                 .font(.body)
                 .focused($focused)
-                .frame(minHeight: 56, maxHeight: 140)
+                .frame(height: isExpanded ? nil : Self.collapsedHeight)
+                .frame(minHeight: isExpanded ? 80 : nil, maxHeight: isExpanded ? 160 : nil)
                 .scrollContentBackground(.hidden)
                 .padding(6)
                 .background(RoundedRectangle(cornerRadius: 6).fill(.background))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
+                .overlay(alignment: .topLeading) {
+                    if text.wrappedValue.isEmpty {
+                        Text("写回复…").foregroundStyle(.tertiary).padding(.horizontal, 11).padding(.vertical, 6)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .accessibilityLabel("回复内容")
+            if isExpanded {
             HStack {
                 if let error { Text(error).foregroundStyle(.red).font(.callout).lineLimit(2) }
                 Spacer()
@@ -74,8 +82,10 @@ struct ComposerView: View {
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(isSending || text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            }
         }
-        .padding(12)
+        .padding(isExpanded ? 12 : 8)
+        .animation(.easeOut(duration: 0.15), value: isExpanded)
         .onChange(of: insert) { _, value in
             guard let value else { return }
             let current = text.wrappedValue
@@ -84,6 +94,10 @@ struct ComposerView: View {
             focused = true
         }
     }
+
+    /// 平时一行；获得焦点、有内容或有错误时展开
+    private static let collapsedHeight: CGFloat = 22
+    private var isExpanded: Bool { focused || !text.wrappedValue.isEmpty || error != nil }
 
     private func notice(_ message: String) -> some View {
         Text(message).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(12)
