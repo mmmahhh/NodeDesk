@@ -38,6 +38,8 @@ final class ResponseCache {
     var count: Int { entries.count }
 
     func value<T: Sendable>(_ key: String, force: Bool = false, load: @escaping @MainActor () async throws -> T) async throws -> T {
+        // 已取消的调用不启动底层请求（否则没有等待者去取消它）
+        try Task.checkCancellation()
         if !force, var entry = entries[key], now().timeIntervalSince(entry.storedAt) < ttl, let v = entry.value as? T {
             clock += 1
             entry.lastUsed = clock

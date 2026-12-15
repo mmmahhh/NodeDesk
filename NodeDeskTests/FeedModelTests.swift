@@ -120,6 +120,22 @@ final class FakeFeedSource: FeedSource {
         #expect(model.nextPage == 2)
     }
 
+    @Test func retryAfterFailedRefreshReplaysRefresh() async {
+        let src = FakeFeedSource()
+        let model = FeedModel(source: src, defaults: defaults)
+        model.reload()
+        await yieldUntil { src.waiting == 1 }
+        src.complete(ids: [1])
+        await settle(model)
+        model.refresh()
+        await yieldUntil { src.waiting == 1 }
+        src.fail()
+        await yieldUntil { if case .failed = model.phase { true } else { false } }
+        model.retry()
+        await yieldUntil { src.waiting == 1 }
+        #expect(src.requests.last == .init(category: "all", sort: .reply, page: 1, force: true))
+    }
+
     @Test func sortIsPersisted() async {
         let src = FakeFeedSource()
         let model = FeedModel(source: src, defaults: defaults)

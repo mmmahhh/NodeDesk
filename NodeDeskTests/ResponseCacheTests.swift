@@ -146,4 +146,16 @@ struct Boom: Error {}
         // 底层任务被取消后不会写入缓存
         #expect(try await cache.value("k") { "fresh" } == "fresh")
     }
+
+    @Test func alreadyCancelledCallerDoesNotStartLoad() async {
+        let cache = ResponseCache()
+        var loads = 0
+        let t = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await cache.value("k") { () async throws -> Int in loads += 1; return 1 }
+        }
+        await #expect(throws: CancellationError.self) { _ = try await t.value }
+        for _ in 0..<10 { await Task.yield() }
+        #expect(loads == 0)
+    }
 }

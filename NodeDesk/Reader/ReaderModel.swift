@@ -16,9 +16,6 @@ final class ReaderModel: ObservableObject {
         case failed(String)
     }
 
-    /// 站点默认每页 10 条；读到第一页后以页面为准
-    static let defaultPerPage = 10
-
     @Published private(set) var postId: Int?
     @Published private(set) var info: PostPage?
     @Published private(set) var loadedPages: [Int: [Comment]] = [:]
@@ -33,7 +30,6 @@ final class ReaderModel: ObservableObject {
 
     private(set) var perPage: Int?
     private(set) var pageCount = 1
-    private var lastPerPage = ReaderModel.defaultPerPage
     private var pageVersion: [Int: Int] = [:]
     private var loadToken = 0
     private var scrollSerial = 0
@@ -92,12 +88,13 @@ final class ReaderModel: ObservableObject {
         perPage = nil
         pageCount = 1
         opOnly = false
+        scrollTarget = nil
         phase = .loading
-        let target = page ?? floor.map { Self.page(ofFloor: $0, perPage: lastPerPage) } ?? 1
+        // 每页条数因帖子而异：只给楼层时先读第 1 页拿到 perPage，再算楼层所在页
+        let target = page ?? 1
         Task {
             await self.loadPage(target, force: false, token: token)
             guard token == self.loadToken, self.phase == .ready else { return }
-            // 每页条数和预估不同时，补加载楼层真正所在的页
             if let floor, page == nil, let perPage = self.perPage {
                 let real = Self.page(ofFloor: floor, perPage: perPage)
                 if real != target, real <= self.pageCount {
@@ -114,6 +111,7 @@ final class ReaderModel: ObservableObject {
         info = nil
         loadedPages = [:]
         loadingPages = []
+        scrollTarget = nil
         phase = .empty
         pageError = nil
     }
@@ -142,10 +140,10 @@ final class ReaderModel: ObservableObject {
         }
     }
 
-    /// 强制重新加载所有已加载的页
+    /// 强制重新加载已加载和加载中的页。换代次（R10），旧请求晚到一律丢弃
     func refresh() {
-        let token = loadToken
-        let pages = loadedPages.keys.sorted()
+        let pages = Set(loadedPages.keys).union(loadingPages).sorted()
+        let token = newGeneration()
         Task {
             for page in pages.isEmpty ? [1] : pages {
                 await self.loadPage(page, force: true, token: token)
@@ -156,9 +154,13 @@ final class ReaderModel: ObservableObject {
     /// R11：回复成功后强制拉末页；页数变多就再拉新末页，并滚到最后一层
     func reply(_ content: String) async throws {
         guard let postId else { return }
+        let before = loadToken
         try await source.reply(postId: postId, content: content)
-        drafts[postId] = nil
-        let token = loadToken
+        // 发送期间又输入了新内容就保留
+        if drafts[postId] == content { drafts[postId] = nil }
+        // 发送期间切换了帖子：后续刷新不碰别的帖子
+        guard before == loadToken, postId == self.postId else { return }
+        let token = newGeneration()
         let lastKnown = pageCount
         await loadPage(lastKnown, force: true, token: token)
         if token == loadToken, pageCount > lastKnown {
@@ -176,6 +178,13 @@ final class ReaderModel: ObservableObject {
 
     // MARK: -
 
+    /// 同一帖子内换代次：在途的旧请求结果全部作废
+    private func newGeneration() -> Int {
+        loadToken += 1
+        loadingPages = []
+        return loadToken
+    }
+
     private func loadPage(_ page: Int, force: Bool, token: Int) async {
         guard let postId, token == loadToken, page >= 1 else { return }
         let version = (pageVersion[page] ?? 0) + 1
@@ -190,9 +199,9 @@ final class ReaderModel: ObservableObject {
             guard token == loadToken, pageVersion[page] == version else { return }
             info = result
             perPage = result.perPage
-            lastPerPage = result.perPage
             pageCount = max(result.pageCount, 1)
-            loadedPages[page] = result.comments
+            // 超出范围时站点可能返回别的页：按实际页码存
+            loadedPages[result.page >= 1 ? result.page : page] = result.comments
             phase = .ready
         } catch {
             guard token == loadToken, pageVersion[page] == version else { return }

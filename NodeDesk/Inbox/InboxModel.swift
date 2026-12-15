@@ -172,7 +172,8 @@ final class InboxModel: ObservableObject {
     /// 失败抛出，调用方保留输入
     func send(_ content: String, to uid: Int) async throws {
         try await source.sendMessage(to: uid, content: content)
-        drafts[uid] = nil
+        // 发送期间又输入了新内容就保留
+        if drafts[uid] == content { drafts[uid] = nil }
         if currentPeer == uid { openConversation(with: uid, force: true) }
     }
 }

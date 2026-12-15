@@ -7,7 +7,7 @@ import WebKit
 @MainActor
 final class ReaderPage: NSObject, WKNavigationDelegate {
     let webView = ReaderWebView.makeWebView()
-    private var continuation: CheckedContinuation<Void, Error>?
+    private var loader: LoadWaiter?
 
     override init() {
         super.init()
@@ -15,12 +15,10 @@ final class ReaderPage: NSObject, WKNavigationDelegate {
     }
 
     func load(_ html: String) async throws {
-        try await withTimeout {
-            try await withCheckedThrowingContinuation { c in
-                self.continuation = c
-                self.webView.loadHTMLString(html, baseURL: ReaderWebView.baseURL)
-            }
-        }
+        let waiter = LoadWaiter()
+        loader = waiter
+        try await waiter.wait(start: { webView.loadHTMLString(html, baseURL: ReaderWebView.baseURL) },
+                              onTimeout: { [webView] in webView.stopLoading() })
     }
 
     func eval(_ body: String, args: [String: Any] = [:]) async throws -> Any? {
@@ -28,23 +26,15 @@ final class ReaderPage: NSObject, WKNavigationDelegate {
     }
 
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        MainActor.assumeIsolated { continuation?.resume(); continuation = nil }
+        MainActor.assumeIsolated { loader?.finish() }
     }
 
     nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        MainActor.assumeIsolated { continuation?.resume(throwing: error); continuation = nil }
+        MainActor.assumeIsolated { loader?.finish(error) }
     }
 
-    private func withTimeout(_ op: @escaping @MainActor () async throws -> Void) async throws {
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { try await op() }
-            group.addTask {
-                try await Task.sleep(for: .seconds(10))
-                throw JSFailure(description: "timeout")
-            }
-            try await group.next()!
-            group.cancelAll()
-        }
+    nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        MainActor.assumeIsolated { loader?.finish(error) }
     }
 }
 
@@ -62,7 +52,7 @@ final class ReaderPage: NSObject, WKNavigationDelegate {
     @Test func pageScriptsDoNotRun() async throws {
         let page = ReaderPage()
         // 故意不清洗：即使漏过清洗，页面 JS 也被禁用
-        try await page.load(doc("<script>document.title='pwn'</script><img src=x onerror=\"document.title='pwn'\">"))
+        try await page.load(doc("<script>document.title='pwn'</script><img src=\"data:image/png;base64,AA\" onerror=\"document.title='pwn'\">"))
         try await Task.sleep(for: .milliseconds(200))
         let title = try await page.eval("return document.title") as? String
         #expect(title != "pwn")
@@ -111,6 +101,20 @@ final class ReaderPage: NSObject, WKNavigationDelegate {
             try await Task.sleep(for: .milliseconds(100))
         }
         #expect(blocked.contains { $0.hasPrefix("http://127.0.0.1:1") })
+    }
+}
+
+@MainActor
+@Suite struct DeadlineTests {
+    @Test func timeoutReturnsEvenIfOperationNeverFinishes() async {
+        let start = ContinuousClock.now
+        await #expect(throws: JSTimeout.self) {
+            try await withDeadline(.milliseconds(100)) {
+                // 不响应取消、也永远不会完成的操作
+                await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
+            }
+        }
+        #expect(ContinuousClock.now - start < .seconds(2))
     }
 }
 

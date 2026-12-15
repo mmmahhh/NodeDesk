@@ -22,13 +22,65 @@ enum Fixture {
 }
 
 struct JSTimeout: Error {}
+
+/// 和超时竞速，超时就直接返回，不等操作结束（WebKit 的回调可能永远不来，结构化任务组会一直挂着）
+@MainActor
+func withDeadline<T: Sendable>(_ timeout: Duration = .seconds(10), _ op: @escaping @MainActor () async throws -> T) async throws -> T {
+    let once = Once<T>()
+    return try await withCheckedThrowingContinuation { c in
+        once.continuation = c
+        let work = Task { @MainActor in
+            do { once.finish(.success(try await op())) } catch { once.finish(.failure(error)) }
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: timeout)
+            work.cancel()
+            once.finish(.failure(JSTimeout()))
+        }
+    }
+}
+
+/// continuation 只 resume 一次
+@MainActor
+final class Once<T: Sendable> {
+    var continuation: CheckedContinuation<T, Error>?
+
+    func finish(_ result: Result<T, Error>) {
+        continuation?.resume(with: result)
+        continuation = nil
+    }
+}
+
+/// 等一次页面加载：didFinish / 失败 / 超时，谁先到算谁
+@MainActor
+final class LoadWaiter {
+    private let once = Once<Void>()
+
+    func wait(timeout: Duration = .seconds(10), start: () -> Void, onTimeout: @escaping @MainActor () -> Void) async throws {
+        let timer = Task { @MainActor [once] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled, once.continuation != nil else { return }
+            onTimeout()
+            once.finish(.failure(JSTimeout()))
+        }
+        defer { timer.cancel() }
+        try await withCheckedThrowingContinuation { c in
+            once.continuation = c
+            start()
+        }
+    }
+
+    func finish(_ error: Error? = nil) {
+        once.finish(error.map { .failure($0) } ?? .success(()))
+    }
+}
 struct JSFailure: Error, CustomStringConvertible { let description: String }
 
 /// 离线、隔离存储的 WKWebView，用来跑 nodedesk.js 的纯函数。
 @MainActor
 final class JSRunner: NSObject, WKNavigationDelegate {
     let webView: WKWebView
-    private var loaded: CheckedContinuation<Void, Error>?
+    private var loader: LoadWaiter?
 
     static let timeout: Duration = .seconds(10)
 
@@ -44,25 +96,27 @@ final class JSRunner: NSObject, WKNavigationDelegate {
     }
 
     func start(html: String = "<html><body></body></html>") async throws {
-        try await withTimeout {
-            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-                self.loaded = c
-                self.webView.loadHTMLString(html, baseURL: URL(string: "https://www.nodeseek.com/"))
-            }
-        }
+        let waiter = LoadWaiter()
+        loader = waiter
+        try await waiter.wait(start: { webView.loadHTMLString(html, baseURL: URL(string: "https://www.nodeseek.com/")) },
+                              onTimeout: { [webView] in webView.stopLoading() })
     }
 
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        MainActor.assumeIsolated { loaded?.resume(); loaded = nil }
+        MainActor.assumeIsolated { loader?.finish() }
     }
 
     nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        MainActor.assumeIsolated { loaded?.resume(throwing: error); loaded = nil }
+        MainActor.assumeIsolated { loader?.finish(error) }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        MainActor.assumeIsolated { loader?.finish(error) }
     }
 
     /// body 必须 `return JSON.stringify(...)`
     func call<T: Decodable>(_ body: String, args: [String: Any] = [:], as: T.Type = T.self) async throws -> T {
-        let text: String = try await withTimeout {
+        let text: String = try await withDeadline(Self.timeout) {
             let value = try await self.webView.callAsyncJavaScript(body, arguments: args, in: nil, contentWorld: .defaultClient)
             guard let s = value as? String else { throw JSFailure(description: "non-string result: \(String(describing: value))") }
             return s
@@ -78,16 +132,6 @@ final class JSRunner: NSObject, WKNavigationDelegate {
         } catch {
             let ns = error as NSError
             return (ns.userInfo["WKJavaScriptExceptionMessage"] as? String) ?? ns.localizedDescription
-        }
-    }
-
-    private func withTimeout<T: Sendable>(_ op: @escaping @MainActor () async throws -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await op() }
-            group.addTask { try await Task.sleep(for: Self.timeout); throw JSTimeout() }
-            let r = try await group.next()!
-            group.cancelAll()
-            return r
         }
     }
 }

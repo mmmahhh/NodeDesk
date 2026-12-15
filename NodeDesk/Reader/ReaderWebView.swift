@@ -75,6 +75,7 @@ struct ReaderWebView: NSViewRepresentable {
             self.postId = postId
             guard samePost else {
                 restoreAnchor = nil
+                restoreFloor = nil
                 load(in: view)
                 return
             }

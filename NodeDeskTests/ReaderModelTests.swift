@@ -31,7 +31,10 @@ final class FakePostSource: PostSource {
         return try await withCheckedThrowingContinuation { pending.append($0) }
     }
 
+    var replyGate: Gate?
+
     func reply(postId: Int, content: String) async throws {
+        if let replyGate { try await replyGate.wait() }
         if let replyError { throw replyError }
         replies.append(content)
     }
@@ -80,21 +83,103 @@ func floors(page: Int, perPage: Int = 10, upTo last: Int = .max) -> [Comment] {
         #expect(model.comments.count == 11)
     }
 
-    @Test func openAtFloorWithUnexpectedPerPageLoadsRealPage() async {
+    @Test func openAtFloorReadsFirstPageThenRealPage() async {
         let src = FakePostSource()
         let model = ReaderModel(source: src)
-        // 默认按每页 10 条估：35 楼在第 4 页；站点实际每页 15 条 → 第 3 页
+        // 每页条数不能靠猜：先读第 1 页拿到 perPage=15，35 楼在第 3 页
         model.open(postId: 5, floor: 35)
         await yieldUntil { src.waiting == 1 }
-        #expect(src.requests.last?.page == 4)
-        src.complete(postPage(5, page: 4, pageCount: 4, perPage: 15, comments: floors(page: 4, perPage: 15)))
+        #expect(src.requests.last?.page == 1)
+        src.complete(postPage(5, page: 1, pageCount: 4, perPage: 15, comments: floors(page: 1, perPage: 15)))
         await yieldUntil { src.waiting == 1 }
         #expect(src.requests.last?.page == 3)
         src.complete(postPage(5, page: 3, pageCount: 4, perPage: 15, comments: floors(page: 3, perPage: 15)))
         await yieldUntil { model.scrollTarget != nil }
         #expect(model.scrollTarget?.floor == 35)
-        #expect(model.loadedPages.keys.sorted() == [3, 4])
-        #expect(model.gaps == [1...2])
+        #expect(model.loadedPages.keys.sorted() == [1, 3])
+        #expect(model.gaps == [2...2])
+    }
+
+    @Test func pageIsStoredUnderReturnedPageNumber() async {
+        let src = FakePostSource()
+        let model = ReaderModel(source: src)
+        model.open(postId: 5, page: 9)
+        await yieldUntil { src.waiting == 1 }
+        // 请求超出范围，站点返回了第 2 页
+        src.complete(postPage(5, page: 2, pageCount: 2, comments: floors(page: 2, upTo: 12)))
+        await yieldUntil { model.phase == .ready }
+        #expect(model.loadedPages.keys.sorted() == [2])
+    }
+
+    @Test func refreshDiscardsStaleRequestOfOtherPage() async {
+        let src = FakePostSource()
+        let model = ReaderModel(source: src)
+        model.open(postId: 5)
+        await yieldUntil { src.waiting == 1 }
+        src.complete(postPage(5, page: 1, pageCount: 2, comments: floors(page: 1, upTo: 3)))
+        await yieldUntil { model.phase == .ready }
+        model.loadNextPage()                                  // 第 2 页在途
+        await yieldUntil { src.waiting == 1 }
+        model.refresh()                                       // 换代次，第 1、2 页都强制重拉
+        await yieldUntil { src.waiting == 2 }
+        src.complete(postPage(5, page: 1, pageCount: 3, comments: floors(page: 1, upTo: 4)), at: 1)
+        await yieldUntil { src.waiting == 2 }
+        src.complete(postPage(5, page: 2, pageCount: 2, comments: [comment(1, floor: 99)]), at: 0)   // 旧的第 2 页晚到
+        for _ in 0..<20 { await Task.yield() }
+        #expect(model.loadedPages[2] == nil)
+        #expect(model.pageCount == 3)
+        #expect(src.requests.filter(\.force).map(\.page) == [1, 2])
+    }
+
+    @Test func replyFinishingAfterSwitchingPostLeavesNewPostAlone() async throws {
+        let src = FakePostSource()
+        src.replyGate = Gate()
+        let model = ReaderModel(source: src)
+        model.open(postId: 5)
+        await yieldUntil { src.waiting == 1 }
+        src.complete(postPage(5, page: 1, pageCount: 1, comments: floors(page: 1, upTo: 2)))
+        await yieldUntil { model.phase == .ready }
+        model.drafts[5] = "hi"
+        let replying = Task { try await model.reply("hi") }
+        await yieldUntil { src.replyGate!.waiting == 1 }
+        model.open(postId: 6)
+        await yieldUntil { src.waiting == 1 }
+        src.replyGate!.openNext()
+        try await replying.value
+        #expect(src.replies == ["hi"])
+        #expect(model.drafts[5] == nil)
+        #expect(src.requests.map(\.id) == [5, 6])            // 没有替帖子 6 强制刷新
+        #expect(model.scrollTarget == nil)
+    }
+
+    @Test func draftEditedDuringReplyIsKept() async throws {
+        let src = FakePostSource()
+        src.replyGate = Gate()
+        let model = ReaderModel(source: src)
+        model.open(postId: 5)
+        await yieldUntil { src.waiting == 1 }
+        src.complete(postPage(5, page: 1, pageCount: 1, comments: floors(page: 1, upTo: 2)))
+        await yieldUntil { model.phase == .ready }
+        let replying = Task { try await model.reply("first") }
+        await yieldUntil { src.replyGate!.waiting == 1 }
+        model.drafts[5] = "second"
+        src.replyGate!.openNext()
+        await yieldUntil { src.waiting == 1 }
+        src.complete(postPage(5, page: 1, pageCount: 1, comments: floors(page: 1, upTo: 3)))
+        try await replying.value
+        #expect(model.drafts[5] == "second")
+    }
+
+    @Test func openingAnotherPostClearsScrollTarget() async {
+        let src = FakePostSource()
+        let model = ReaderModel(source: src)
+        model.open(postId: 5)
+        await yieldUntil { src.waiting == 1 }
+        src.complete(postPage(5, page: 1, pageCount: 1, comments: floors(page: 1, upTo: 5)))
+        await yieldUntil { model.phase == .ready }
+        model.scroll(to: 5)
+        model.open(postId: 6)
+        #expect(model.scrollTarget == nil)
     }
 
     @Test func jumpToLastPageListsGap() async {

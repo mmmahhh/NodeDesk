@@ -29,6 +29,7 @@ final class FeedModel: ObservableObject {
     private let defaults: UserDefaults
     private var loadToken = 0
     private var task: Task<Void, Never>?
+    private var lastFailed: (page: Int, force: Bool)?
 
     init(source: FeedSource, defaults: UserDefaults = .standard) {
         self.source = source
@@ -72,8 +73,10 @@ final class FeedModel: ObservableObject {
         }
     }
 
+    /// 重放失败的那次请求（页码和 force 都不变）
     func retry() {
-        items.isEmpty ? reload() : loadMore()
+        guard let failed = lastFailed else { return items.isEmpty ? reload() : loadMore() }
+        load(page: failed.page, force: failed.force)
     }
 
     func markRead(_ item: FeedItem) {
@@ -90,6 +93,7 @@ final class FeedModel: ObservableObject {
         let token = loadToken
         task?.cancel()
         phase = page == 1 ? .loading : .loadingMore
+        lastFailed = nil
         let category = category, sort = sort
         task = Task { [weak self, source] in
             do {
@@ -100,6 +104,7 @@ final class FeedModel: ObservableObject {
                 guard let self, token == self.loadToken else { return }
                 let e = SiteError.from(error)
                 self.phase = e.isSilent ? .idle : .failed(e.localizedDescription)
+                if !e.isSilent { self.lastFailed = (page, force) }
             }
         }
     }

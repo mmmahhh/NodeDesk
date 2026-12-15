@@ -25,6 +25,8 @@ final class SiteBridge: NSObject, ObservableObject, SiteTransport {
     @Published private(set) var phase: BridgeState.Phase = .idle
 
     private var state = BridgeState()
+    /// 会话代次（R9）：退出登录时加一，旧请求在每次发出和重试前核对，不会带着新账号的 cookie 发出
+    private(set) var epoch = 0
     private let permits = PermitQueue(limit: 2)
     private var readyWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var inflight: [UUID: CheckedContinuation<String, Error>] = [:]
@@ -48,6 +50,7 @@ final class SiteBridge: NSObject, ObservableObject, SiteTransport {
 
     /// 关闭请求入口：排队和在途的请求全部取消。
     func stopAccepting() {
+        epoch += 1
         permits.failAll(SiteError.cancelled)
         send(.stopAccepting)
     }
@@ -68,9 +71,11 @@ final class SiteBridge: NSObject, ObservableObject, SiteTransport {
 
     func http(_ path: String, method: String = "GET", body: Data? = nil, headers: [String: String] = [:]) async throws -> HTTPRaw {
         let isRead = method == "GET"
+        let epoch = self.epoch
         var attempt = 0
         while true {
             attempt += 1
+            guard epoch == self.epoch else { throw SiteError.cancelled }
             let raw: HTTPRaw
             do {
                 raw = try await performOnce(path, method: method, body: body, headers: headers)
@@ -91,7 +96,8 @@ final class SiteBridge: NSObject, ObservableObject, SiteTransport {
             case .loginRequired:
                 throw SiteError.notLoggedIn
             case .rateLimited(let seconds):
-                guard attempt == 1 else { throw SiteError.rateLimited(seconds) }
+                // 写请求不自动重发
+                guard isRead, attempt == 1 else { throw SiteError.rateLimited(seconds) }
                 try await Task.sleep(for: .seconds(seconds))
                 continue
             case .http(let code):

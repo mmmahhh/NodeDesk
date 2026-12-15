@@ -37,7 +37,12 @@ final class FakeInboxSource: InboxSource {
         pendingHistory.remove(at: index).resume(returning: history)
     }
 
-    func sendMessage(to uid: Int, content: String) async throws { sent.append(content) }
+    var sendGate: Gate?
+
+    func sendMessage(to uid: Int, content: String) async throws {
+        if let sendGate { try await sendGate.wait() }
+        sent.append(content)
+    }
 
     func markMessagesViewed(peer uid: Int, ids: [Int]) async throws { markedMessages.append(ids) }
 }
@@ -98,6 +103,20 @@ final class FakeInboxSource: InboxSource {
         await yieldUntil { !src.markedMessages.isEmpty }
         let unreadFromPeer = model.current!.msgArray.filter { !$0.viewed && $0.sender_id == 100 }.map(\.id)
         #expect(src.markedMessages == [unreadFromPeer])
+    }
+
+    @Test func draftEditedDuringSendIsKept() async throws {
+        let src = FakeInboxSource()
+        src.sendGate = Gate()
+        let model = InboxModel(source: src)
+        model.drafts[7] = "first"
+        let sending = Task { try await model.send("first", to: 7) }
+        await yieldUntil { src.sendGate!.waiting == 1 }
+        model.drafts[7] = "second"
+        src.sendGate!.openNext()
+        try await sending.value
+        #expect(src.sent == ["first"])
+        #expect(model.drafts[7] == "second")
     }
 
     @Test func resetClearsDrafts() {
