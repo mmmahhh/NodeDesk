@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import WebKit
 
@@ -33,7 +34,6 @@ enum Appearance: String, CaseIterable, Identifiable {
 /// 会话、用户、选中项、未读轮询、外观（Task 8/9，R1/R9）。
 @MainActor
 final class AppModel: ObservableObject {
-    static let pollInterval: Duration = .seconds(90)
     static let appearanceKey = "appearance"
     /// 取不到站点配置时的内置版块
     static let fallbackCategories: [Category] = [
@@ -67,7 +67,20 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private var pollTask: Task<Void, Never>?
+    let compose: ComposeModel
+    let uploads: ImageUploadModel
+    let notifier = Notifier()
+    private var poller: UnreadPoller!
+    private var forwarders: [AnyCancellable] = []
+    static let notificationsKey = "notificationsEnabled"
+    @Published var notificationsEnabled = UserDefaults.standard.object(forKey: AppModel.notificationsKey) as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(notificationsEnabled, forKey: Self.notificationsKey)
+            poller.notificationsEnabled = notificationsEnabled
+            if user != nil { poller.setForeground(poller.isForeground) }
+        }
+    }
+    var notificationsDenied: Bool { notifier.isDenied }
     private var started = false
 
     init() {
@@ -77,8 +90,27 @@ final class AppModel: ObservableObject {
         reader = ReaderModel(source: client)
         inbox = InboxModel(source: client)
         users = UserModel(source: client)
+        uploads = ImageUploadModel()
+        compose = ComposeModel(source: client)
         appearance = UserDefaults.standard.string(forKey: Self.appearanceKey).flatMap(Appearance.init) ?? .system
         inbox.onViewedChange = { [weak self] in self?.refreshUnread() }
+        compose.sessionProvider = { [weak self] in self?.sessionID ?? -1 }
+        poller = UnreadPoller(
+            fetch: { [client] in try await client.unreadCount() },
+            onCounts: { [weak self] in self?.unread = $0 },
+            deliver: { [weak self] notice in
+                guard let self else { return }
+                self.notifier.deliver(notice, session: self.sessionID)
+            })
+        poller.notificationsEnabled = notificationsEnabled
+        notifier.onOpen = { [weak self] tab, session in
+            guard let self, session == self.sessionID else { return }
+            self.inbox.tab = tab
+            self.selection = .inbox
+        }
+        notifier.activate()
+        // 上传进度变化时让依赖 app 的视图（回复框、发帖窗口）刷新
+        forwarders.append(uploads.objectWillChange.sink { [weak self] in self?.objectWillChange.send() })
     }
 
     static let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -126,7 +158,10 @@ final class AppModel: ObservableObject {
         }
         let wasLoggedIn = user != nil
         user = config.user
-        if user != nil, !wasLoggedIn { startPolling() }
+        if user != nil, !wasLoggedIn {
+            startPolling()
+            Task { await notifier.requestAuthorization(); objectWillChange.send() }
+        }
     }
 
     // MARK: - 登录 / 退出
@@ -139,11 +174,15 @@ final class AppModel: ObservableObject {
         sessionID += 1
         client.cache.invalidateAll()
         inbox.reset()
-        // 换账号：旧账号发起、还没完成的点赞 / 投喂 / 收藏作废
+        // 换账号：旧账号发起、还没完成的点赞 / 投喂 / 收藏、上传、发帖草稿都作废
         reader.resetActions()
+        uploads.cancelAll()
+        compose.clear()
+        poller.reset()
         if detail == .user { detail = .none }
         users.close()
         apply(config)
+        startPolling()
         feed.refresh()
     }
 
@@ -158,6 +197,8 @@ final class AppModel: ObservableObject {
         inbox.reset()
         reader.reset()
         users.close()
+        uploads.cancelAll()
+        compose.clear()
         if detail != .none { detail = .none }
         user = nil
         unread = .zero
@@ -181,37 +222,27 @@ final class AppModel: ObservableObject {
     // MARK: - 未读轮询
 
     func appBecameActive() {
-        if user != nil { startPolling() }
+        poller.setForeground(true)
+        if user != nil, !poller.isRunning { poller.start() }
     }
 
     func appResignedActive() {
-        stopPolling()
+        poller.setForeground(false)
     }
 
     private func startPolling() {
         guard !isSigningOut, user != nil else { return }
-        pollTask?.cancel()
-        let session = sessionID
-        pollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self, session == self.sessionID else { return }
-                if let counts = try? await self.client.unreadCount(), session == self.sessionID {
-                    self.unread = counts
-                }
-                try? await Task.sleep(for: Self.pollInterval)
-            }
-        }
+        poller.start()
     }
 
     private func stopPolling() {
-        pollTask?.cancel()
-        pollTask = nil
+        poller.reset()
     }
 
     func refreshUnread() {
         let session = sessionID
         Task {
-            if let counts = try? await client.unreadCount(), session == sessionID { unread = counts }
+            if let counts = try? await client.unreadCount(), session == sessionID { poller.record(counts) }
         }
     }
 

@@ -110,30 +110,34 @@ struct Avatar: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .accessibilityHidden(true)
-        .task(id: uid) { image = await AvatarCache.shared.image(uid: uid) }
+        .task(id: uid) { image = await ImageCache.shared.image(uid: uid) }
     }
 }
 
+/// 站点图片（头像、表情）的内存缓存。用 NSImage 解码：默认头像是挂在 .png 地址下的 SVG，AsyncImage 解不了。
 @MainActor
-final class AvatarCache {
-    static let shared = AvatarCache()
-    private let cache = NSCache<NSNumber, NSImage>()
-    private var inflight: [Int: Task<NSImage?, Never>] = [:]
+final class ImageCache {
+    static let shared = ImageCache()
+    private let cache = NSCache<NSURL, NSImage>()
+    private var inflight: [URL: Task<NSImage?, Never>] = [:]
 
     func image(uid: Int) async -> NSImage? {
-        guard uid > 0 else { return nil }
-        if let hit = cache.object(forKey: uid as NSNumber) { return hit }
-        if let task = inflight[uid] { return await task.value }
+        guard uid > 0, let url = URL(string: "https://www.nodeseek.com/avatar/\(uid).png") else { return nil }
+        return await image(url: url)
+    }
+
+    func image(url: URL) async -> NSImage? {
+        if let hit = cache.object(forKey: url as NSURL) { return hit }
+        if let task = inflight[url] { return await task.value }
         let task = Task<NSImage?, Never> {
-            guard let url = URL(string: "https://www.nodeseek.com/avatar/\(uid).png"),
-                  let (data, response) = try? await URLSession.shared.data(from: url),
+            guard let (data, response) = try? await URLSession.shared.data(from: url),
                   (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
             return NSImage(data: data)
         }
-        inflight[uid] = task
+        inflight[url] = task
         let image = await task.value
-        inflight[uid] = nil
-        if let image { cache.setObject(image, forKey: uid as NSNumber) }
+        inflight[url] = nil
+        if let image { cache.setObject(image, forKey: url as NSURL) }
         return image
     }
 }

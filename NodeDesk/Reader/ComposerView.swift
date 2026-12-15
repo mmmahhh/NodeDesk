@@ -34,6 +34,7 @@ struct ComposerView: View {
     @Binding var insert: ComposerInsert?
     @State private var isSending = false
     @State private var error: String?
+    @State private var showStickers = false
     @FocusState private var focused: Bool
 
     private var text: Binding<String> {
@@ -73,14 +74,18 @@ struct ComposerView: View {
                     }
                 }
                 .accessibilityLabel("回复内容")
+                .modifier(ImageDropModifier(uploads: app.uploads, editor: editorKey, isStillValid: uploadTarget(), insert: append))
             if isExpanded {
             HStack {
+                EditorTools(uploads: app.uploads, editor: editorKey, isStillValid: uploadTarget(), insert: append,
+                            showStickers: $showStickers)
                 if let error { Text(error).foregroundStyle(.red).font(.callout).lineLimit(2) }
                 Spacer()
                 Text("⌘↩ 发送").font(.caption).foregroundStyle(.secondary)
                 Button(isSending ? "发送中…" : "回复") { send() }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(isSending || text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSending || app.uploads.isUploading(editorKey)
+                              || text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             }
         }
@@ -97,7 +102,24 @@ struct ComposerView: View {
 
     /// 平时一行；获得焦点、有内容或有错误时展开
     private static let collapsedHeight: CGFloat = 22
-    private var isExpanded: Bool { focused || !text.wrappedValue.isEmpty || error != nil }
+    private var isExpanded: Bool {
+        focused || !text.wrappedValue.isEmpty || error != nil || showStickers || app.uploads.isUploading(editorKey)
+    }
+
+    private var editorKey: String { "reply:\(postId)" }
+
+    /// 上传开始时记下会话、帖子和草稿代次；写回前三者都没变才插入
+    private func uploadTarget() -> @MainActor () -> Bool {
+        let session = app.sessionID, epoch = reader.draftEpoch(postId), post = postId
+        return { [app, reader] in
+            app.sessionID == session && reader.postId == post && reader.draftEpoch(post) == epoch
+        }
+    }
+
+    private func append(_ snippet: String) {
+        let current = text.wrappedValue
+        text.wrappedValue = current + (current.isEmpty || current.hasSuffix("\n") || snippet.hasPrefix(":") ? "" : "\n") + snippet
+    }
 
     private func notice(_ message: String) -> some View {
         Text(message).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(12)

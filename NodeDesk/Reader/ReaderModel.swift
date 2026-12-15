@@ -30,6 +30,10 @@ final class ReaderModel: ObservableObject {
     @Published private(set) var scrollTarget: ScrollRequest?
     /// 回复草稿，按帖子存在内存里
     @Published var drafts: [Int: String] = [:]
+    /// 草稿被清空（发送成功 / 退出登录）时变化；图片上传写回前核对它
+    private var draftEpochs: [Int: Int] = [:]
+    private var draftGeneration = 0
+    func draftEpoch(_ postId: Int) -> String { "\(draftGeneration).\(draftEpochs[postId] ?? 0)" }
 
     private(set) var perPage: Int?
     private(set) var pageCount = 1
@@ -150,6 +154,7 @@ final class ReaderModel: ObservableObject {
     func reset() {
         close()
         drafts = [:]
+        draftGeneration += 1
     }
 
     func load(page: Int) {
@@ -187,7 +192,10 @@ final class ReaderModel: ObservableObject {
         let before = loadToken
         try await source.reply(postId: postId, content: content)
         // 发送期间又输入了新内容就保留
-        if drafts[postId] == content { drafts[postId] = nil }
+        if drafts[postId] == content {
+            drafts[postId] = nil
+            draftEpochs[postId, default: 0] += 1
+        }
         // 发送期间切换了帖子：后续刷新不碰别的帖子
         guard before == loadToken, postId == self.postId else { return }
         let token = newGeneration()
