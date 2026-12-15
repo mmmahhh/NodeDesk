@@ -70,11 +70,16 @@ final class SiteClient {
         return q
     }
 
-    static func searchPath(query: String, sort: FeedSort, page: Int) throws -> String {
+    /// category：搜索范围，nil 或 "all" 为全站
+    static func searchPath(query: String, category: String? = nil, sort: FeedSort, page: Int) throws -> String {
         guard page >= 1, let q = normalizedQuery(query) else { throw SiteError.badPath }
+        let scope = category == "all" ? nil : category
+        if let scope, scope.wholeMatch(of: categoryPattern) == nil { throw SiteError.badPath }
         var comps = URLComponents()
         comps.path = "/search"
-        comps.queryItems = [URLQueryItem(name: "q", value: q), URLQueryItem(name: "page", value: String(page))]
+        comps.queryItems = [URLQueryItem(name: "q", value: q)]
+            + (scope.map { [URLQueryItem(name: "category", value: $0)] } ?? [])
+            + [URLQueryItem(name: "page", value: String(page))]
             + (sort == .postTime ? [URLQueryItem(name: "sortBy", value: "postTime")] : [])
         // URLComponents 不编码 & + = 之类，搜索词里出现会被当成参数分隔
         comps.percentEncodedQuery = comps.percentEncodedQuery?
@@ -115,12 +120,13 @@ final class SiteClient {
     // MARK: - 读
 
     /// query 非空时是搜索；搜索和普通列表用不同的缓存前缀，不会互相命中
-    func feed(category: String, sort: FeedSort, page: Int, query: String? = nil, force: Bool = false) async throws -> FeedPage {
+    func feed(category: String, sort: FeedSort, page: Int, query: String? = nil, scope: String? = nil,
+              force: Bool = false) async throws -> FeedPage {
         let path: String
         let key: String
         if let query {
-            path = try Self.searchPath(query: query, sort: sort, page: page)
-            key = "search:\(Self.normalizedQuery(query) ?? ""):\(sort.rawValue):\(page)"
+            path = try Self.searchPath(query: query, category: scope, sort: sort, page: page)
+            key = "search:\(scope ?? "all"):\(Self.normalizedQuery(query) ?? ""):\(sort.rawValue):\(page)"
         } else {
             path = try Self.feedPath(category: category, sort: sort, page: page)
             key = "feed:\(category):\(sort.rawValue):\(page)"

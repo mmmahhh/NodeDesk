@@ -20,7 +20,7 @@ final class CommunityModel: ObservableObject {
         var id: String { rawValue }
     }
 
-    @Published var tab: Tab = .ruling { didSet { if tab != oldValue { load() } } }
+    @Published var tab: Tab = .ruling { didSet { if tab != oldValue, !isPreparing { load() } } }
     @Published private(set) var rulings: [RulingRecord] = []
     @Published private(set) var rulingPage = 1
     @Published private(set) var rulingPages = 1
@@ -33,10 +33,19 @@ final class CommunityModel: ObservableObject {
 
     private let source: CommunitySource
     private var loadToken = 0
+    private var isPreparing = false
     private var task: Task<Void, Never>?
 
     init(source: CommunitySource) {
         self.source = source
+    }
+
+    /// 从命令面板进来：先切好 tab / 找人名字，不加载；由调用方决定什么时候 load
+    func prepare(tab: Tab, findName: String?) {
+        isPreparing = true
+        self.tab = tab
+        isPreparing = false
+        if let findName { self.findName = findName }
     }
 
     func setRulingPage(_ page: Int) {

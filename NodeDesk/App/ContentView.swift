@@ -49,6 +49,7 @@ struct ContentView: View {
             ChallengeSheet(bridge: bridge)
         }
         .sheet(isPresented: $app.showOpenLink) { OpenLinkSheet(app: app) }
+        .sheet(isPresented: $app.showPalette, onDismiss: app.runPendingPaletteAction) { CommandPaletteView(app: app, feed: app.feed) }
         .onAppear { LinkService.register(app) }
         .dropDestination(for: URL.self) { urls, _ in urls.contains { app.openLink(in: $0.absoluteString) } }
         .sheet(isPresented: $app.showLogin) {

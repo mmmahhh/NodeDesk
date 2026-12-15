@@ -15,9 +15,11 @@ final class FakeFeedSource: FeedSource {
     var queries: [String?] = []
     private var pending: [CheckedContinuation<FeedPage, Error>] = []
 
-    func feed(category: String, sort: FeedSort, page: Int, query: String?, force: Bool) async throws -> FeedPage {
+    var scopes: [String?] = []
+    func feed(category: String, sort: FeedSort, page: Int, query: String?, scope: String?, force: Bool) async throws -> FeedPage {
         requests.append(.init(category: category, sort: sort, page: page, force: force))
         queries.append(query)
+        scopes.append(scope)
         return try await withCheckedThrowingContinuation { pending.append($0) }
     }
 

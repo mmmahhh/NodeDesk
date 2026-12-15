@@ -66,7 +66,8 @@ struct FeedListView: View {
             .frame(maxWidth: .infinity)
             .background(.bar)
         }
-        .navigationTitle(feed.query.map { "搜索：\($0)" } ?? app.categoryName(feed.category))
+        .navigationTitle(feed.query.map { "搜索：\($0)" + (feed.searchScope.map { " · \(app.categoryName($0))" } ?? "") }
+                         ?? app.categoryName(feed.category))
         .navigationSubtitle(feed.items.isEmpty ? "" : "\(visible.count) 条" + (hidden > 0 ? " · 已隐藏 \(hidden) 条" : ""))
         .toolbar {
             ToolbarItemGroup {

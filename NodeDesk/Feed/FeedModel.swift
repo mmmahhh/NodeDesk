@@ -2,7 +2,7 @@ import Foundation
 
 @MainActor
 protocol FeedSource: AnyObject {
-    func feed(category: String, sort: FeedSort, page: Int, query: String?, force: Bool) async throws -> FeedPage
+    func feed(category: String, sort: FeedSort, page: Int, query: String?, scope: String?, force: Bool) async throws -> FeedPage
     func hot(range: HotRange, force: Bool) async throws -> FeedPage
     func lottery(sort: FeedSort, page: Int, force: Bool) async throws -> FeedPage
 }
@@ -33,6 +33,8 @@ final class FeedModel: ObservableObject {
     @Published private(set) var category = "all"
     /// 非 nil 时列表是搜索结果（已规范化）
     @Published private(set) var query: String?
+    /// 搜索范围（版块 key）；nil 为全站
+    @Published private(set) var searchScope: String?
     @Published private(set) var sort: FeedSort
     @Published private(set) var readLog: ReadLog
     @Published var hideSold: Bool { didSet { defaults.set(hideSold, forKey: Self.hideSoldKey) } }
@@ -75,21 +77,24 @@ final class FeedModel: ObservableObject {
     func select(category: String) {
         self.category = category
         query = nil
+        searchScope = nil
         reload()
     }
 
-    /// 搜索；空串回到原频道。无效（超长）返回 false
+    /// 搜索；空串回到原频道。scope：版块 key，nil 为全站。无效（超长）返回 false
     @discardableResult
-    func search(_ text: String) -> Bool {
+    func search(_ text: String, scope: String? = nil) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             guard query != nil else { return true }
             query = nil
+            searchScope = nil
             reload()
             return true
         }
         guard let q = SiteClient.normalizedQuery(trimmed) else { return false }
         query = q
+        searchScope = scope == "all" ? nil : scope
         reload()
         return true
     }
@@ -97,6 +102,7 @@ final class FeedModel: ObservableObject {
     /// 只清搜索词、不加载（列表当前不可见时用）
     func clearSearch() {
         query = nil
+        searchScope = nil
     }
 
     func setSort(_ sort: FeedSort) {
@@ -182,14 +188,14 @@ final class FeedModel: ObservableObject {
         task?.cancel()
         phase = page == 1 ? .loading : .loadingMore
         lastFailed = nil
-        let category = category, sort = sort, query = query, hotRange = hotRange
+        let category = category, sort = sort, query = query, scope = searchScope, hotRange = hotRange
         task = Task { [weak self, source] in
             do {
                 let result: FeedPage
                 switch (query, category) {
                 case (nil, Self.hotChannel): result = try await source.hot(range: hotRange, force: force)
                 case (nil, Self.lotteryChannel): result = try await source.lottery(sort: sort, page: page, force: force)
-                default: result = try await source.feed(category: category, sort: sort, page: page, query: query, force: force)
+                default: result = try await source.feed(category: category, sort: sort, page: page, query: query, scope: scope, force: force)
                 }
                 guard let self, token == self.loadToken else { return }
                 self.apply(result, page: page)

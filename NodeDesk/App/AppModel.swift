@@ -56,7 +56,6 @@ final class AppModel: ObservableObject {
     /// 自己的等级、鸡腿、星辰（侧栏账户卡片用）
     @Published private(set) var myProfile: UserProfile?
     /// ⌘K：让侧栏搜索框获得焦点
-    @Published private(set) var searchFocusToken = 0
     @Published private(set) var categories: [Category] = AppModel.fallbackCategories
     @Published private(set) var unread = UnreadCounts.zero
     @Published private(set) var isSigningOut = false
@@ -104,6 +103,7 @@ final class AppModel: ObservableObject {
         appearance = UserDefaults.standard.string(forKey: Self.appearanceKey).flatMap(Appearance.init) ?? .system
         inbox.onViewedChange = { [weak self] in self?.refreshUnread() }
         account.onCheckedIn = { [weak self] in self?.loadMyProfile() }
+        reader.onOpened = { [weak self] in self?.recordRead($0) }
         compose.sessionProvider = { [weak self] in self?.sessionID ?? -1 }
         poller = UnreadPoller(
             fetch: { [client] in try await client.unreadCount() },
@@ -181,7 +181,86 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func focusSearch() { searchFocusToken += 1 }
+    func focusSearch() { showPalette = true }
+
+    // MARK: - 命令面板
+
+    @Published var showPalette = false
+    /// 面板收起后要执行的动作（ContentView 的 sheet onDismiss 调 runPendingPaletteAction）
+    private(set) var pendingPaletteAction: PaletteAction?
+
+    func closePalette(then action: PaletteAction) {
+        pendingPaletteAction = action
+        showPalette = false
+    }
+
+    func runPendingPaletteAction() {
+        guard let action = pendingPaletteAction else { return }
+        pendingPaletteAction = nil
+        perform(action)
+    }
+    let searchHistory = SearchHistory(defaults: .standard)
+    let readingHistory = ReadingHistory(defaults: .standard)
+
+    func removeSearchHistory(_ entry: SearchHistory.Entry) {
+        searchHistory.remove(entry)
+        objectWillChange.send()
+    }
+
+    func clearSearchHistory() {
+        searchHistory.clear()
+        objectWillChange.send()
+    }
+
+    func clearReadingHistory() {
+        readingHistory.clear()
+        objectWillChange.send()
+    }
+
+    /// 执行面板条目；搜索词无效（超长）返回 false。发帖窗口由视图打开
+    @discardableResult
+    func perform(_ action: PaletteAction) -> Bool {
+        switch action {
+        case .search(let query, let scope):
+            // 先校验，再切回帖子列表（切换会清掉搜索），最后带范围搜索
+            guard SiteClient.normalizedQuery(query) != nil else { return false }
+            if !isOnFeed { selection = .channel(feed.category) }
+            guard feed.search(query, scope: scope) else { return false }
+            searchHistory.record(query, scope: scope)
+        case .openPost(let id):
+            openPost(id)
+        case .channel(let key):
+            // 已在这个频道时改 selection 不会触发切换，搜索要自己清掉
+            if selection == .channel(key) { feed.select(category: key) } else { selection = .channel(key) }
+        case .community(let tab, let name):
+            community.prepare(tab: tab, findName: name)
+            if selection == .community { community.load() } else { selection = .community }
+        case .inbox:
+            if user == nil { showLogin = true } else { selection = .inbox }
+        case .compose:
+            break
+        case .myProfile:
+            if let uid = user?.member_id { openUser(uid) } else { showLogin = true }
+        case .account(let tab):
+            openAccount(tab)
+        case .checkIn:
+            guard let uid = user?.member_id else { showLogin = true; return true }
+            if !account.isCheckedInToday(uid: uid) { account.checkIn(random: true, uid: uid) }
+        case .toggleAppearance:
+            appearance = appearance == .dark ? .light : .dark
+        case .openSite(let path):
+            if let url = URL(string: "https://www.nodeseek.com" + path) { NSWorkspace.shared.open(url) }
+        }
+        return true
+    }
+
+    private func recordRead(_ page: PostPage) {
+        readingHistory.record(ReadingHistory.Entry(
+            postId: page.postId, title: page.title,
+            categoryName: page.categoryWord ?? page.category.map(categoryName) ?? "",
+            author: page.op.name, readAt: Date()))
+        objectWillChange.send()   // 面板开着时最近阅读也要刷新
+    }
 
     /// 只让最新一次请求落地：签到前发出的旧请求晚回来时不会盖掉签到后的新余额
     private var profileToken = 0

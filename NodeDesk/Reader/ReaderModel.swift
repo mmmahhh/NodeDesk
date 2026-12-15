@@ -21,6 +21,8 @@ final class ReaderModel: ObservableObject {
 
     @Published private(set) var postId: Int?
     @Published private(set) var info: PostPage?
+    /// 帖子第一次加载成功（记最近阅读）
+    var onOpened: ((PostPage) -> Void)?
     @Published private(set) var loadedPages: [Int: [Comment]] = [:]
     @Published private(set) var loadingPages: Set<Int> = []
     @Published private(set) var phase: Phase = .empty
@@ -259,6 +261,7 @@ final class ReaderModel: ObservableObject {
             let result = try await source.post(id: postId, page: page, force: force)
             guard token == loadToken, pageVersion[page] == version else { return }
             dropOverlay(coveredBy: result, readSeq: readSeq)
+            let isFirstLoad = info == nil
             if readSeq >= infoSeq {
                 infoSeq = readSeq
                 info = result
@@ -268,6 +271,7 @@ final class ReaderModel: ObservableObject {
                 merged.collectionCount = info?.collectionCount ?? result.collectionCount
                 info = merged
             }
+            if isFirstLoad { onOpened?(result) }
             perPage = result.perPage
             pageCount = max(result.pageCount, 1)
             // 超出范围时站点可能返回别的页：按实际页码存

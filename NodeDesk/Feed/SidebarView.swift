@@ -159,23 +159,27 @@ struct SidebarView: View {
     }
 }
 
-/// 侧栏的搜索框：回车搜索当前频道，清空回到频道；在收件箱里搜索会先切回帖子列表。⌘K 聚焦。
+/// 侧栏的搜索入口：点击或 ⌘K 打开命令面板；正在搜索时显示搜索词，× 清除（回到原频道）
 private struct SidebarSearchField: View {
     @ObservedObject var app: AppModel
     @ObservedObject var feed: FeedModel
-    @State private var text = ""
-    @State private var isInvalid = false
-    @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("搜索帖子", text: $text)
-                .textFieldStyle(.plain)
-                .focused($focused)
-                .onSubmit(submit)
-            if !text.isEmpty {
-                Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+            Button { app.showPalette = true } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    Text(feed.query.map { "搜索：\($0)" } ?? "搜索帖子")
+                        .foregroundStyle(feed.query == nil ? .secondary : .primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("搜索帖子、版块、用户或命令（⌘K）")
+            if feed.query != nil {
+                Button(action: clear) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("清除搜索")
             } else {
@@ -188,22 +192,11 @@ private struct SidebarSearchField: View {
         .padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 7).fill(.background.opacity(0.6)))
         .overlay(RoundedRectangle(cornerRadius: 7).stroke(.separator))
-        .onChange(of: text) { _, value in
-            // 清空了：回到原频道。不在帖子列表时只清掉搜索词，不在后台加载（回到频道时会重新加载）
-            if value.isEmpty, feed.query != nil {
-                if app.isOnFeed { feed.search("") } else { feed.clearSearch() }
-            }
-        }
-        .onChange(of: feed.query) { _, query in if query == nil { text = "" } }
-        .onChange(of: app.searchFocusToken) { _, _ in focused = true }
-        .alert("搜索词太长", isPresented: $isInvalid) {
-            Button("好") {}
-        } message: { Text("最多 \(SiteClient.maxQueryLength) 个字。") }
     }
 
-    private func submit() {
-        if case .channel = app.selection {} else { app.selection = .channel(feed.category) }
-        isInvalid = !feed.search(text)
+    /// 在帖子列表里回到原频道；不在列表里只清搜索词，不在后台加载（回到频道时会重新加载）
+    private func clear() {
+        if app.isOnFeed { feed.search("") } else { feed.clearSearch() }
     }
 }
 
