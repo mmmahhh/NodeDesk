@@ -55,6 +55,19 @@ enum ReaderNavigationPolicy {
         return .external(url)
     }
 
+    /// 从任意文字里找出第一个站内帖子链接（复制的、拖进来的、服务菜单选中的）。
+    /// 允许省略 https://，http 视为 https；非帖子链接返回 nil。
+    static func postLink(in text: String) -> ReaderAction? {
+        let tokens = text.split { $0.isWhitespace || "<>\"'()（）「」".contains($0) }
+        for token in tokens {
+            var s = String(token)
+            if s.lowercased().hasPrefix("http://") { s = "https://" + s.dropFirst(7) }
+            else if !s.lowercased().hasPrefix("https://") { s = "https://" + s }
+            if let url = URL(string: s), let action = route(url), case .openPost = action { return action }
+        }
+        return nil
+    }
+
     /// 完全匹配 `^/post-(\d+)-(\d+)$`（仅 ASCII 数字）。
     private static func postPath(_ path: String) -> (Int, Int)? {
         guard path.hasPrefix("/post-") else { return nil }

@@ -86,4 +86,14 @@ struct ReaderNavigationPolicyTests {
         #expect(ReaderNavigationPolicy.route(URL(string: "javascript:alert(1)")!) == nil)
         #expect(ReaderNavigationPolicy.route(URL(string: "file:///etc/passwd")!) == nil)
     }
+
+    @Test func postLinkFoundInCopiedText() {
+        #expect(ReaderNavigationPolicy.postLink(in: "https://www.nodeseek.com/post-123-2") == .openPost(id: 123, page: 2, floor: nil))
+        #expect(ReaderNavigationPolicy.postLink(in: "http://nodeseek.com/post-5-1#7") == .openPost(id: 5, page: 1, floor: 7))
+        #expect(ReaderNavigationPolicy.postLink(in: "www.nodeseek.com/post-9-1") == .openPost(id: 9, page: 1, floor: nil))
+        #expect(ReaderNavigationPolicy.postLink(in: "看这个（https://www.nodeseek.com/post-42-1）不错") == .openPost(id: 42, page: 1, floor: nil))
+        #expect(ReaderNavigationPolicy.postLink(in: "https://example.com/post-1-1") == nil)
+        #expect(ReaderNavigationPolicy.postLink(in: "https://www.nodeseek.com/categories/tech") == nil)
+        #expect(ReaderNavigationPolicy.postLink(in: "") == nil)
+    }
 }

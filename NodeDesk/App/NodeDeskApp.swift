@@ -20,6 +20,8 @@ struct NodeDeskApp: App {
             CommandMenu("站点") {
                 Button("刷新") { app.refresh() }
                     .keyboardShortcut("r")
+                Button("打开链接…") { app.openClipboardLink() }
+                    .keyboardShortcut("l")
                 Divider()
                 if app.user == nil {
                     Button("登录…") { app.showLogin = true }

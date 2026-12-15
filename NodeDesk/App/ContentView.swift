@@ -41,6 +41,9 @@ struct ContentView: View {
         .sheet(isPresented: Binding(get: { bridge.isChallengeVisible }, set: { if !$0 { bridge.cancelChallenge() } })) {
             ChallengeSheet(bridge: bridge)
         }
+        .sheet(isPresented: $app.showOpenLink) { OpenLinkSheet(app: app) }
+        .onAppear { LinkService.register(app) }
+        .dropDestination(for: URL.self) { urls, _ in urls.contains { app.openLink(in: $0.absoluteString) } }
         .sheet(isPresented: $app.showLogin) {
             LoginSheet(onPageFinished: { Task { await app.loginPageFinished() } },
                        onCancel: { app.showLogin = false })

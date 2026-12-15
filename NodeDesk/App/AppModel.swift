@@ -58,6 +58,7 @@ final class AppModel: ObservableObject {
     }
     @Published var detail: DetailItem = .none
     @Published var showLogin = false
+    @Published var showOpenLink = false
     @Published var appearance: Appearance {
         didSet {
             UserDefaults.standard.set(appearance.rawValue, forKey: Self.appearanceKey)
@@ -229,6 +230,19 @@ final class AppModel: ObservableObject {
         }
         if let item = feed.items.first(where: { $0.postId == id }) { feed.markRead(item) }
         detail = .post
+    }
+
+    /// 打开文字里的帖子链接；没有帖子链接返回 false
+    @discardableResult
+    func openLink(in text: String) -> Bool {
+        guard case let .openPost(id, page, floor)? = ReaderNavigationPolicy.postLink(in: text) else { return false }
+        openPost(id, floor: floor, page: floor == nil ? page : nil)
+        return true
+    }
+
+    /// ⌘L：剪贴板里有帖子链接就直接打开，否则弹出输入框
+    func openClipboardLink() {
+        if !openLink(in: NSPasteboard.general.string(forType: .string) ?? "") { showOpenLink = true }
     }
 
     func openConversation(_ uid: Int) {
