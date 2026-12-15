@@ -89,7 +89,7 @@ private struct FeedRow: View {
                 if showCategory { Tag(text: item.categoryName, color: .secondary) }
                 if item.isPinned { Tag(text: "置顶", color: .orange) }
                 if item.isAward { Tag(text: "精华", color: .yellow) }
-                Text(item.lastActiveText).font(.caption).foregroundStyle(.secondary)
+                Text(TimeText.relative(iso: item.lastActiveISO, fallback: item.lastActiveText)).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 replies
             }

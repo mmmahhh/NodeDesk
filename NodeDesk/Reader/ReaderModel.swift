@@ -219,7 +219,7 @@ extension ReaderModel {
         let pageOf = Dictionary(loadedPages.flatMap { page, list in list.map { ($0.commentId, page) } }, uniquingKeysWith: min)
         let floors = comments.map { c in
             ReaderFloor(floor: c.floor, page: pageOf[c.commentId] ?? 1, uid: c.poster.uid, name: c.poster.name,
-                        avatarPath: c.poster.avatar, isOp: c.poster.uid == info.op.uid, timeText: c.createdText,
+                        avatarPath: c.poster.avatar, isOp: c.poster.uid == info.op.uid, timeText: TimeText.relative(iso: c.createdISO, fallback: c.createdText),
                         html: c.blocked ? "<p><em>该评论已被屏蔽</em></p>" : c.html)
         }
         return ReaderDocument(postId: info.postId, title: info.title, categoryName: info.categoryWord ?? info.category ?? "",

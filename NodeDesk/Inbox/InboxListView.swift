@@ -20,6 +20,12 @@ enum TimeText {
         f.unitsStyle = .short
         return f.localizedString(for: date, relativeTo: now)
     }
+
+    /// 站点给的是英文相对时间（如 11h ago），有 ISO 时间就换成中文
+    static func relative(iso: String?, fallback: String, now: Date = Date()) -> String {
+        guard let iso, date(iso) != nil else { return fallback }
+        return relative(iso, now: now)
+    }
 }
 
 struct InboxListView: View {
