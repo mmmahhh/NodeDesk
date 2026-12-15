@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct SidebarView: View {
@@ -92,19 +93,47 @@ struct SidebarView: View {
     }
 }
 
-/// 站点头像：/avatar/{uid}.png
+/// 站点头像：/avatar/{uid}.png。没设头像的用户站点返回的是 SVG，AsyncImage 解不了，所以用 NSImage 解码
 struct Avatar: View {
     let uid: Int
     var size: CGFloat = 20
+    @State private var image: NSImage?
 
     var body: some View {
-        AsyncImage(url: URL(string: "https://www.nodeseek.com/avatar/\(uid).png")) { image in
-            image.resizable().scaledToFill()
-        } placeholder: {
-            Circle().fill(.quaternary)
+        Group {
+            if let image {
+                Image(nsImage: image).resizable().scaledToFill()
+            } else {
+                Circle().fill(.quaternary)
+            }
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
         .accessibilityHidden(true)
+        .task(id: uid) { image = await AvatarCache.shared.image(uid: uid) }
+    }
+}
+
+@MainActor
+final class AvatarCache {
+    static let shared = AvatarCache()
+    private let cache = NSCache<NSNumber, NSImage>()
+    private var inflight: [Int: Task<NSImage?, Never>] = [:]
+
+    func image(uid: Int) async -> NSImage? {
+        guard uid > 0 else { return nil }
+        if let hit = cache.object(forKey: uid as NSNumber) { return hit }
+        if let task = inflight[uid] { return await task.value }
+        let task = Task<NSImage?, Never> {
+            guard let url = URL(string: "https://www.nodeseek.com/avatar/\(uid).png"),
+                  let (data, response) = try? await URLSession.shared.data(from: url),
+                  (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            return NSImage(data: data)
+        }
+        inflight[uid] = task
+        let image = await task.value
+        inflight[uid] = nil
+        if let image { cache.setObject(image, forKey: uid as NSNumber) }
+        return image
     }
 }
