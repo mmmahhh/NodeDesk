@@ -50,6 +50,10 @@ final class AppModel: ObservableObject {
 
     @Published private(set) var sessionID = 0
     @Published private(set) var user: CurrentUser?
+    /// 自己的等级、鸡腿、星辰（侧栏账户卡片用）
+    @Published private(set) var myProfile: UserProfile?
+    /// ⌘K：让侧栏搜索框获得焦点
+    @Published private(set) var searchFocusToken = 0
     @Published private(set) var categories: [Category] = AppModel.fallbackCategories
     @Published private(set) var unread = UnreadCounts.zero
     @Published private(set) var isSigningOut = false
@@ -160,10 +164,23 @@ final class AppModel: ObservableObject {
             categories = list
         }
         let wasLoggedIn = user != nil
+        if config.user?.member_id != user?.member_id { myProfile = nil }
         user = config.user
+        loadMyProfile()
         if user != nil, !wasLoggedIn {
             startPolling()
             Task { await notifier.requestAuthorization(); objectWillChange.send() }
+        }
+    }
+
+    func focusSearch() { searchFocusToken += 1 }
+
+    func loadMyProfile() {
+        guard let uid = user?.member_id else { myProfile = nil; return }
+        let session = sessionID
+        Task {
+            guard let p = try? await client.userInfo(uid: uid), session == sessionID, user?.member_id == uid else { return }
+            myProfile = p
         }
     }
 
@@ -206,6 +223,7 @@ final class AppModel: ObservableObject {
         compose.reset()
         if detail != .none { detail = .none }
         user = nil
+        myProfile = nil
         unread = .zero
         client.cache.invalidateAll()
         // 3. 删除站点数据

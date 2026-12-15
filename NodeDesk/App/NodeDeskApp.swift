@@ -26,6 +26,8 @@ struct NodeDeskApp: App {
                 NewPostCommand()
                 Button("刷新") { app.refresh() }
                     .keyboardShortcut("r")
+                Button("搜索帖子") { app.focusSearch() }
+                    .keyboardShortcut("k")
                 Button("打开链接…") { app.openClipboardLink() }
                     .keyboardShortcut("l")
                 Divider()
