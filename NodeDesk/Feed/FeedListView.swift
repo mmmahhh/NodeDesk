@@ -20,6 +20,19 @@ struct FeedListView: View {
         }
         .listStyle(.inset)
         .overlay { emptyState }
+        // 排序放在列表上方而不是工具栏：工具栏有搜索框后放不下，会被挤进溢出菜单
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Picker("排序", selection: Binding(get: { feed.sort }, set: { feed.setSort($0) })) {
+                Text("回复").tag(FeedSort.reply)
+                Text("发布").tag(FeedSort.postTime)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .help("按最后回复或发布时间排序")
+            .padding(10)
+            .frame(maxWidth: .infinity)
+            .background(.bar)
+        }
         .navigationTitle(feed.query.map { "搜索：\($0)" } ?? app.categoryName(feed.category))
         .searchable(text: $searchText, placement: .toolbar, prompt: "搜索帖子")
         .onSubmit(of: .search) {
@@ -36,12 +49,6 @@ struct FeedListView: View {
         .navigationSubtitle(feed.items.isEmpty ? "" : "\(feed.items.count) 条")
         .toolbar {
             ToolbarItemGroup {
-                Picker("排序", selection: Binding(get: { feed.sort }, set: { feed.setSort($0) })) {
-                    Text("回复").tag(FeedSort.reply)
-                    Text("发布").tag(FeedSort.postTime)
-                }
-                .pickerStyle(.segmented)
-                .help("按最后回复或发布时间排序")
                 Button { feed.refresh() } label: { Label("刷新", systemImage: "arrow.clockwise") }
                     .disabled(feed.phase == .loading)
             }
