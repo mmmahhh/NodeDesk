@@ -7,6 +7,8 @@ protocol PostSource: AnyObject {
     func vote(_ kind: VoteKind, commentId: Int, postId: Int) async throws -> Int?
     func freeLikeQuota() async throws -> FreeLikeQuota
     func setCollected(_ collected: Bool, postId: Int) async throws -> Bool
+    func pollInfo(id: Int) async throws -> PollInfo
+    func votePoll(itemIds: [Int]) async throws
 }
 
 extension SiteClient: PostSource {}
@@ -49,7 +51,7 @@ final class ReaderModel: ObservableObject {
     // MARK: 点赞 / 投喂 / 收藏（ReaderModel+Actions.swift）
 
     /// 每次 open / close 加一：写操作的意图绑定它，A→B→A 也会失效
-    var openSerial = 0
+    @Published var openSerial = 0
     /// 写成功计数；覆盖层条目和页面读取都记它，用来判断读取是否包含了写的结果
     var writeSeq = 0
     /// 当前 info 里收藏状态所来自读取的序号：更旧的读取晚到时不能覆盖收藏字段
@@ -65,6 +67,23 @@ final class ReaderModel: ObservableObject {
     @Published var actionError: String?
     /// 写操作任务：open / close 时取消（refresh 不取消）
     var actionTasks: [UUID: Task<Void, Never>] = [:]
+
+    // MARK: 帖子里的投票（ReaderModel+Polls.swift）
+
+    @Published var polls: [Int: PollState] = [:]
+    /// 每个投票只认最后一次发出的读取
+    var pollReads: [Int: Int] = [:]
+    var pollReadSeq = 0
+    /// 每个投票在途的读取：重读时取消旧的，不占着站点的并发许可
+    var pollTasks: [Int: Task<Void, Never>] = [:]
+    /// 正在提交的投票（同一时间只投一个）和提交结果提示
+    @Published var pollVoting: Int?
+    @Published var pollVoteMessage: [Int: String] = [:]
+    /// 投完（或结果不明）正在重读核实的投票：重读结果回来之前不能再投
+    @Published var pollChecking: Set<Int> = []
+    /// 提交后结果不明的投票：换帖再回来也记着（重读可能比站点落库早），只在换号 / 退出时清
+    @Published var pollUnknown: Set<Int> = []
+    var pollVoteTask: Task<Void, Never>?
 
     init(source: PostSource) {
         self.source = source
@@ -157,6 +176,7 @@ final class ReaderModel: ObservableObject {
     /// 退出登录：清空帖子和草稿
     func reset() {
         close()
+        pollUnknown = []
         drafts = [:]
         draftGeneration += 1
     }
@@ -183,6 +203,7 @@ final class ReaderModel: ObservableObject {
     func refresh() {
         let pages = Set(loadedPages.keys).union(loadingPages).sorted()
         let token = newGeneration()
+        reloadPolls()
         spawn {
             for page in pages.isEmpty ? [1] : pages {
                 await self.loadPage(page, force: true, token: token)
@@ -277,6 +298,7 @@ final class ReaderModel: ObservableObject {
             // 超出范围时站点可能返回别的页：按实际页码存
             loadedPages[result.page >= 1 ? result.page : page] = result.comments
             phase = .ready
+            loadPolls(in: result.comments)
         } catch {
             guard token == loadToken, pageVersion[page] == version else { return }
             let e = SiteError.from(error)

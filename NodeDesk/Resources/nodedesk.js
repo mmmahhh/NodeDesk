@@ -134,8 +134,30 @@
     });
   }
 
-  function sanitize(root) {
+  // 站点投票：<a href="javascript://void(0)" data-href="nsapp://vote?id=N">。规则同站点 vote.js：
+  // 整页先取前 5 个 nsapp 链接（不论类型），再挑出投票
+  const NSAPP = /^nsapp:\/\/(\w+)(\?\S+)$/;
+  const MAX_NSAPP = 5;
+  function findPolls(doc) {
+    const polls = new Map();
+    [...doc.querySelectorAll('.content-item[data-comment-id] article.post-content a[data-href^="nsapp://"]')]
+      .slice(0, MAX_NSAPP).forEach(a => {
+        const m = NSAPP.exec(a.getAttribute('data-href'));
+        if (!m || m[1] !== 'vote') return;
+        const raw = new URLSearchParams(m[2]).get('id');
+        const id = /^\d+$/.test(raw ?? '') ? Number(raw) : 0;
+        if (Number.isSafeInteger(id) && id > 0) polls.set(a, id);
+      });
+    return polls;
+  }
+
+  function sanitize(root, polls = new Map()) {
     renderAnsi(root);
+    // 注释原样序列化，里面的文字可能伪装成投票占位：一律删掉
+    const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_COMMENT);
+    const comments = [];
+    while (walker.nextNode()) comments.push(walker.currentNode);
+    comments.forEach(c => c.remove());
     // 先删整棵危险子树，再处理其余元素（从后往前，保证展开未知标签时子节点仍会被检查）
     root.querySelectorAll([...DROP].join(',')).forEach(el => el.remove());
     const all = [...root.querySelectorAll('*')].reverse();
@@ -147,11 +169,20 @@
         if (!keep.includes(name)) { el.removeAttribute(a.name); continue; }
         if (URL_ATTRS.has(name) && !okURL(a.value, el.tagName !== 'A')) { el.removeAttribute(a.name); continue; }
         if (name === 'class') {
-          const cls = a.value.split(/\s+/).filter(c => /^[\w-]{1,40}$/.test(c)).join(' ');
+          // nd- 前缀留给 NodeDesk 自己生成的元素（投票占位、标签页），原文里的一律去掉
+          const cls = a.value.split(/\s+/).filter(c => /^[\w-]{1,40}$/.test(c) && !c.startsWith('nd-')).join(' ');
           if (cls) el.setAttribute('class', cls); else el.removeAttribute('class');
         }
       }
     }
+    // 投票链接换成占位，阅读页按占位渲染卡片；文字只用 textContent
+    polls.forEach((id, a) => {
+      if (!root.contains(a)) return;
+      const mark = root.ownerDocument.createElement('span');
+      mark.className = 'nd-poll-' + id;
+      mark.textContent = 'nsapp://vote?id=' + id;
+      a.replaceWith(mark);
+    });
     buildTabs(root);
     return root.innerHTML;
   }
@@ -211,9 +242,10 @@
     if (expectedPostId && p.postId !== expectedPostId) fail('STRUCTURE');
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const byId = new Map();
+    const polls = findPolls(doc);
     doc.querySelectorAll('.content-item[data-comment-id]').forEach(el => {
       const art = el.querySelector('article.post-content');
-      if (art) byId.set(num(el.getAttribute('data-comment-id')), sanitize(art));
+      if (art) byId.set(num(el.getAttribute('data-comment-id')), sanitize(art, polls));
     });
     const comments = p.comments.map(c => {
       const body = byId.get(c.commentId);
@@ -237,6 +269,16 @@
     };
   }
 
+  // 站点投票接口（官网 vote.js 的请求封装）要 x-dynamic-sign：
+  // SHA-1(method \n\n 完整 URL \n\n navigator.userAgent \n\n 请求正文) 的十六进制。在页面里算，跟实际发出的一致。
+  // App 端用空值的 x-dynamic-sign 头表示「这个请求要签名」
+  const SIGN_HEADER = 'x-dynamic-sign';
+  async function dynamicSign(method, url, bodyText) {
+    const text = [method.toUpperCase(), new URL(url, location.href).href, navigator.userAgent || '', bodyText ?? ''].join('\n\n');
+    const digest = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+  }
+
   // R8：每个请求一个 id，可单独 abort
   const inflight = new Map();
   const REQUEST_TIMEOUT_MS = 20000;
@@ -251,6 +293,7 @@
         headers: { Accept: 'application/json, text/html;q=0.9', ...headers },
         redirect: method === 'GET' ? 'follow' : 'error', signal: ctl.signal };
       if (bodyText != null) { opts.body = bodyText; opts.headers['Content-Type'] = 'application/json'; }
+      if (SIGN_HEADER in opts.headers) opts.headers[SIGN_HEADER] = await dynamicSign(method, url, bodyText);
       const res = await fetch(url, opts);
       if (new URL(res.url).origin !== ORIGIN) fail('BAD_PATH');
       const text = await res.text();

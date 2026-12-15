@@ -65,6 +65,37 @@ final class FakePostSource: PostSource {
     /// 被取消的读取次数（切换帖子应取消旧请求）
     var cancelledReads = 0
 
+    var pollCalls: [Int] = []
+    private var pollPending: [CheckedContinuation<PollInfo, Error>] = []
+    var pollWaiting: Int { pollPending.count }
+
+    func pollInfo(id: Int) async throws -> PollInfo {
+        pollCalls.append(id)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { pollPending.append($0) }
+        } onCancel: {
+            Task { @MainActor in self.cancelledPollReads += 1 }
+        }
+    }
+    var cancelledPollReads = 0
+
+    var voteCalls: [[Int]] = []
+    var pollVoteGate: Gate?
+    var pollVoteError: Error?
+    func votePoll(itemIds: [Int]) async throws {
+        voteCalls.append(itemIds)
+        if let pollVoteGate { try? await pollVoteGate.wait() }
+        if let pollVoteError { throw pollVoteError }
+    }
+
+    func completePoll(_ info: PollInfo, at index: Int = 0) {
+        pollPending.remove(at: index).resume(returning: info)
+    }
+
+    func failPoll(_ error: Error, at index: Int = 0) {
+        pollPending.remove(at: index).resume(throwing: error)
+    }
+
     func reply(postId: Int, content: String) async throws {
         if let replyGate { try await replyGate.wait() }
         if let replyError { throw replyError }

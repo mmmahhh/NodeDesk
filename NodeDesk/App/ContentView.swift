@@ -67,7 +67,29 @@ struct ContentView: View {
     }
 
     @ViewBuilder private var statusBar: some View {
-        if let message = app.statusMessage {
+        if let p = app.exporter.progress {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在导出 Markdown \(p.done)/\(p.total) 页")
+                Button("取消") { app.exporter.cancel() }
+            }
+            .font(.callout)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.regularMaterial, in: Capsule())
+            .padding(.bottom, 12)
+        } else if let message = app.exporter.message {
+            HStack(spacing: 8) {
+                Image(systemName: message.hasPrefix("导出失败") ? "exclamationmark.triangle" : "checkmark.circle")
+                Text(message)
+                Button { app.exporter.message = nil } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
+            }
+            .font(.callout)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.regularMaterial, in: Capsule())
+            .padding(.bottom, 12)
+        } else if let message = app.statusMessage {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")
                 Text(message)

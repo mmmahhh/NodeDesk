@@ -127,6 +127,15 @@ extension ReaderModel {
         isCollecting = false
         likeConfirm = nil
         actionError = nil
+        pollTasks.values.forEach { $0.cancel() }
+        pollTasks = [:]
+        polls = [:]
+        pollReads = [:]
+        pollVoteTask?.cancel()
+        pollVoteTask = nil
+        pollVoting = nil
+        pollVoteMessage = [:]
+        pollChecking = []
     }
 
     /// 读取在写成功之后才发出（readSeq ≥ 条目序号）→ 读取结果已包含这次写，覆盖层可以撤掉

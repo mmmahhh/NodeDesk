@@ -6,6 +6,9 @@ struct ReaderView: View {
     @ObservedObject var reader: ReaderModel
     @Environment(\.colorScheme) private var colorScheme
     @State private var composerInsert: ComposerInsert?
+    @State private var votingPoll: PollSheetItem?
+
+    struct PollSheetItem: Identifiable { let id: Int; let serial: Int }
 
     var body: some View {
         Group {
@@ -35,10 +38,19 @@ struct ReaderView: View {
         } message: { confirm in
             Text(confirm.message)
         }
+        .sheet(item: $votingPoll) { item in
+            PollVoteSheet(reader: reader, id: item.id, serial: item.serial) { votingPoll = nil }
+        }
         .alert("操作失败", isPresented: Binding(get: { reader.actionError != nil }, set: { if !$0 { reader.actionError = nil } }),
                presenting: reader.actionError) { _ in
             Button("好") { reader.actionError = nil }
         } message: { Text($0) }
+    }
+
+    private var htmlOptions: ReaderHTML.Options {
+        let filter = app.feed.contentFilter
+        return ReaderHTML.Options(textSize: app.prefs.textSize, foldLongCode: app.prefs.foldLongCode,
+                                  isBlocked: { filter.isBlocked(user: $0) }, polls: reader.polls)
     }
 
     @ViewBuilder private var content: some View {
@@ -50,7 +62,7 @@ struct ReaderView: View {
                     }
                 }
                 ReaderWebView(postId: postId,
-                              html: ReaderHTML.document(doc, dark: colorScheme == .dark, opOnly: reader.opOnly),
+                              html: ReaderHTML.document(doc, dark: colorScheme == .dark, opOnly: reader.opOnly, options: htmlOptions),
                               floors: Set(doc.floors.map(\.floor)),
                               scrollTarget: reader.scrollTarget,
                               onAction: { handle($0, doc: doc) })
@@ -155,6 +167,14 @@ struct ReaderView: View {
             if let f = doc.floors.first(where: { $0.floor == floor }) { app.openUser(f.uid) }
         case .openPost(let id, let page, let floor):
             app.openPost(id, floor: floor, page: floor == nil ? page : nil)
+        case .webPoll(let floor):
+            guard let f = doc.floors.first(where: { $0.floor == floor }),
+                  let url = URL(string: "https://www.nodeseek.com/post-\(doc.postId)-\(f.page)#\(floor)") else { return }
+            NSWorkspace.shared.open(url)
+        case .pollVote(_, let id):
+            guard app.user != nil else { app.showLogin = true; return }
+            guard reader.canVote(id) != nil else { return }
+            votingPoll = PollSheetItem(id: id, serial: reader.openSerial)
         case .external(let url):
             NSWorkspace.shared.open(url)
         }

@@ -119,7 +119,7 @@ private let png = UploadFile(name: "a.png", mime: "image/png", data: Data([0x89,
         model.upload([try tempImage()], editor: "e", isStillValid: { true }, insert: { inserted.append($0) })
         #expect(model.isUploading("e"))
         await waitUntil { !model.isUploading("e") }
-        #expect(inserted == ["![](https://cdn.nodeimage.com/x.png)"])
+        #expect(inserted == ["![image](https://cdn.nodeimage.com/x.png)"])
     }
 
     @Test func lateResultAfterDraftChangeIsDropped() async throws {
@@ -218,12 +218,22 @@ private let png = UploadFile(name: "a.png", mime: "image/png", data: Data([0x89,
 @MainActor
 final class FakeNewPostSource: NewPostSource {
     var gate: Gate?
+    /// 模拟请求已经发出、正在等返回：先记下，再等，且不理会取消
+    var inFlightGate: Gate?
+    var sent = 0
     var posts: [(String, String, String)] = []
-    func newDiscussion(title: String, category: String, content: String) async throws -> Int? {
+    var ranks: [Int] = []
+    func newDiscussion(title: String, category: String, content: String, rank: Int) async throws -> Int? {
+        if let inFlightGate {
+            sent += 1
+            try? await inFlightGate.wait()
+            return 99
+        }
         if let gate { try await gate.wait() }
         // 同 SiteBridge：等待就绪后、发出前检查取消
         try Task.checkCancellation()
         posts.append((title, category, content))
+        ranks.append(rank)
         return 99
     }
 }
@@ -232,7 +242,7 @@ final class FakeNewPostSource: NewPostSource {
 @Suite struct ComposeModelTests {
     @Test func postsAndClears() async {
         let src = FakeNewPostSource()
-        let model = ComposeModel(source: src)
+        let model = ComposeModel(source: src, defaults: UserDefaults(suiteName: "ComposeTests-\(UUID().uuidString)")!)
         #expect(model.validationMessage == "请填写标题")
         model.title = "  标题 "
         model.content = "正文"
@@ -247,7 +257,7 @@ final class FakeNewPostSource: NewPostSource {
 
     @Test func paidCategoryNeedsConfirmAndSessionCheck() async {
         let src = FakeNewPostSource()
-        let model = ComposeModel(source: src)
+        let model = ComposeModel(source: src, defaults: UserDefaults(suiteName: "ComposeTests-\(UUID().uuidString)")!)
         final class Session { var id = 1 }
         let session = Session()
         model.sessionProvider = { session.id }
@@ -263,7 +273,7 @@ final class FakeNewPostSource: NewPostSource {
 
     @Test func sessionChangeBeforeTaskRunsSendsNothing() async {
         let src = FakeNewPostSource()
-        let model = ComposeModel(source: src)
+        let model = ComposeModel(source: src, defaults: UserDefaults(suiteName: "ComposeTests-\(UUID().uuidString)")!)
         final class Session { var id = 1 }
         let session = Session()
         model.sessionProvider = { session.id }
@@ -277,7 +287,7 @@ final class FakeNewPostSource: NewPostSource {
     @Test func resetCancelsQueuedPost() async {
         let src = FakeNewPostSource()
         src.gate = Gate()
-        let model = ComposeModel(source: src)
+        let model = ComposeModel(source: src, defaults: UserDefaults(suiteName: "ComposeTests-\(UUID().uuidString)")!)
         model.title = "t"; model.content = "c"
         model.submit { _ in }
         await yieldUntil { src.gate!.waiting == 1 }
@@ -291,7 +301,7 @@ final class FakeNewPostSource: NewPostSource {
     @Test func editsDuringSendAreKept() async {
         let src = FakeNewPostSource()
         src.gate = Gate()
-        let model = ComposeModel(source: src)
+        let model = ComposeModel(source: src, defaults: UserDefaults(suiteName: "ComposeTests-\(UUID().uuidString)")!)
         model.title = "t"; model.content = "c"
         model.submit { _ in }
         await yieldUntil { src.gate!.waiting == 1 }

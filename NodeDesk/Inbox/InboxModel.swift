@@ -38,6 +38,8 @@ final class InboxModel: ObservableObject {
     @Published private(set) var error: String?
     /// 私信草稿，按对方 uid
     @Published var drafts: [Int: String] = [:]
+    /// 每个对话草稿的代次：发送成功清稿时 +1，迟到的图片上传结果据此作废
+    private(set) var draftGeneration: [Int: Int] = [:]
 
     /// 标记已读后通知外面刷新未读数
     var onViewedChange: (() -> Void)?
@@ -173,7 +175,10 @@ final class InboxModel: ObservableObject {
     func send(_ content: String, to uid: Int) async throws {
         try await source.sendMessage(to: uid, content: content)
         // 发送期间又输入了新内容就保留
-        if drafts[uid] == content { drafts[uid] = nil }
+        if drafts[uid] == content {
+            drafts[uid] = nil
+            draftGeneration[uid, default: 0] += 1
+        }
         if currentPeer == uid { openConversation(with: uid, force: true) }
     }
 }

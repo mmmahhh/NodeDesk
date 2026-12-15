@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 enum SidebarItem: Hashable {
@@ -45,6 +46,13 @@ final class AppModel: ObservableObject {
     let bridge: SiteBridge
     let client: SiteClient
     let feed: FeedModel
+    let prefs = Preferences()
+    let exporter: ExportModel
+    let polls: PollModel
+    private var autoCheckIns = AutoCheckInLedger()
+    private var autoCheckInTimer: Task<Void, Never>?
+    /// 自动签到的定时检查间隔（跨零点补签；不依赖未读轮询和通知开关）
+    static let autoCheckInInterval: Duration = .seconds(600)
     let reader: ReaderModel
     let inbox: InboxModel
     let users: UserModel
@@ -66,6 +74,8 @@ final class AppModel: ObservableObject {
     @Published var detail: DetailItem = .none
     @Published var showLogin = false
     @Published var showOpenLink = false
+    /// ⌘L 输入框预先填入的剪贴板链接
+    var openLinkPrefill = ""
     @Published var appearance: Appearance {
         didSet {
             UserDefaults.standard.set(appearance.rawValue, forKey: Self.appearanceKey)
@@ -97,9 +107,12 @@ final class AppModel: ObservableObject {
         inbox = InboxModel(source: client)
         users = UserModel(source: client)
         account = AccountModel(source: client)
+        exporter = ExportModel(source: client)
+        polls = PollModel(create: { [client] in try await client.createPoll($0) })
         community = CommunityModel(source: client)
         uploads = ImageUploadModel()
-        compose = ComposeModel(source: client)
+        // 测试里不碰真实的发帖草稿
+        compose = ComposeModel(source: client, defaults: Self.isRunningTests ? UserDefaults(suiteName: "NodeDeskTests.compose")! : .standard)
         appearance = UserDefaults.standard.string(forKey: Self.appearanceKey).flatMap(Appearance.init) ?? .system
         inbox.onViewedChange = { [weak self] in self?.refreshUnread() }
         account.onCheckedIn = { [weak self] in self?.loadMyProfile() }
@@ -124,6 +137,7 @@ final class AppModel: ObservableObject {
         notifier.activate()
         // 上传进度变化时让依赖 app 的视图（回复框、发帖窗口）刷新
         forwarders.append(uploads.objectWillChange.sink { [weak self] in self?.objectWillChange.send() })
+        wirePreferences()
     }
 
     static let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -174,7 +188,10 @@ final class AppModel: ObservableObject {
         let wasLoggedIn = user != nil
         if config.user?.member_id != user?.member_id { myProfile = nil }
         user = config.user
+        if compose.owner != user?.member_id { polls.cancel() }   // 换号：没发出的投票作废
+        compose.setOwner(user?.member_id)
         loadMyProfile()
+        runAutoCheckIn()
         if user != nil, !wasLoggedIn {
             startPolling()
             Task { await notifier.requestAuthorization(); objectWillChange.send() }
@@ -182,6 +199,67 @@ final class AppModel: ObservableObject {
     }
 
     func focusSearch() { showPalette = true }
+
+    // MARK: - 偏好、导出、自动签到
+
+    private func wirePreferences() {
+        exporter.sessionProvider = { [weak self] in self?.sessionID ?? -1 }
+        polls.sessionProvider = { [weak self] in self?.sessionID ?? -1 }
+        forwarders.append(prefs.objectWillChange.sink { [weak self] in self?.objectWillChange.send() })
+        forwarders.append(exporter.objectWillChange.sink { [weak self] in self?.objectWillChange.send() })
+        // @Published 在 willSet 时发出新值：直接用发出的值，不读属性
+        forwarders.append(prefs.$rules.combineLatest(prefs.$blockedUsers).sink { [weak self] rules, users in
+            self?.feed.contentFilter = ContentFilter(rules: rules, blockedUsers: users)
+        })
+        forwarders.append(prefs.$hidePromotion.sink { [weak self] in self?.feed.hidePromotion = $0 })
+        forwarders.append(prefs.$imageFormat.sink { [weak self] in self?.uploads.insertFormat = $0 })
+        forwarders.append(prefs.$autoCheckIn.dropFirst().sink { [weak self] on in
+            guard let self else { return }
+            if on { Task { @MainActor in self.runAutoCheckIn() } } else { self.account.cancelAutoCheckIn() }
+        })
+        // 登录、退出、换号：进行中的导出作废
+        forwarders.append($sessionID.dropFirst().sink { [weak self] _ in self?.exporter.cancel(); self?.polls.cancel() })
+        guard !Self.isRunningTests else { return }
+        forwarders.append(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .sink { [weak self] _ in Task { @MainActor in self?.runAutoCheckIn() } })
+        autoCheckInTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.autoCheckInInterval)
+                self?.runAutoCheckIn()
+            }
+        }
+    }
+
+    /// 每日自动签到：开关打开、已登录、今天没签、这次运行里今天还没试过这个账号
+    func runAutoCheckIn() {
+        guard !Self.isRunningTests, canWrite, let uid = user?.member_id else { return }
+        _ = autoCheckIns.run(enabled: prefs.autoCheckIn, uid: uid, isDoneToday: account.isCheckedInToday(uid: uid), now: Date()) {
+            account.checkIn(random: true, uid: uid, stillWanted: { [weak self] in
+                guard let self else { return false }
+                return self.prefs.autoCheckIn && self.canWrite && self.user?.member_id == uid
+            })
+        }
+    }
+
+    /// 导出当前帖子为 Markdown：先选位置和范围，读完所有需要的页再写
+    func exportMarkdown() {
+        guard detail == .post, let id = reader.postId, let info = reader.info, !exporter.isExporting else { return }
+        let session = sessionID
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
+        panel.nameFieldStringValue = MarkdownExport.fileName(title: info.title, postId: id)
+        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        popup.addItems(withTitles: ExportScope.allCases.map(\.title))
+        popup.selectItem(at: ExportScope.allCases.firstIndex(of: prefs.exportScope) ?? 0)
+        let label = NSTextField(labelWithString: "导出范围：")
+        let row = NSStackView(views: [label, popup])
+        row.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        panel.accessoryView = row
+        // 面板是模态的：期间登录 / 退出 / 换号了，这次导出作废
+        guard panel.runModal() == .OK, let url = panel.url, sessionID == session, !isSigningOut else { return }
+        let scope = ExportScope.allCases[max(popup.indexOfSelectedItem, 0)]
+        exporter.export(postId: id, scope: scope, to: url)
+    }
 
     // MARK: - 命令面板
 
@@ -229,6 +307,8 @@ final class AppModel: ObservableObject {
             searchHistory.record(query, scope: scope)
         case .openPost(let id):
             openPost(id)
+        case .openLink(let text):
+            openLink(in: text)
         case .channel(let key):
             // 已在这个频道时改 selection 不会触发切换，搜索要自己清掉
             if selection == .channel(key) { feed.select(category: key) } else { selection = .channel(key) }
@@ -248,6 +328,8 @@ final class AppModel: ObservableObject {
             if !account.isCheckedInToday(uid: uid) { account.checkIn(random: true, uid: uid) }
         case .toggleAppearance:
             appearance = appearance == .dark ? .light : .dark
+        case .exportMarkdown:
+            exportMarkdown()
         case .openSite(let path):
             if let url = URL(string: "https://www.nodeseek.com" + path) { NSWorkspace.shared.open(url) }
         }
@@ -288,6 +370,7 @@ final class AppModel: ObservableObject {
         inbox.reset()
         // 换账号：旧账号发起、还没完成的点赞 / 投喂 / 收藏、上传、发帖草稿都作废
         reader.resetActions()
+        reader.pollUnknown = []
         uploads.cancelAll()
         compose.reset()
         poller.reset()
@@ -344,6 +427,7 @@ final class AppModel: ObservableObject {
 
     func appBecameActive() {
         poller.setForeground(true)
+        runAutoCheckIn()
     }
 
     func appResignedActive() {
@@ -403,9 +487,12 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    /// ⌘L：剪贴板里有帖子链接就直接打开，否则弹出输入框
+    /// ⌘L：总是弹出输入框；剪贴板里有帖子链接就预先填好，回车打开
+    /// （以前直接打开，剪贴板里正好是当前帖子时看起来像只刷新了一下）
     func openClipboardLink() {
-        if !openLink(in: NSPasteboard.general.string(forType: .string) ?? "") { showOpenLink = true }
+        let clip = NSPasteboard.general.string(forType: .string) ?? ""
+        openLinkPrefill = ReaderNavigationPolicy.postLink(in: clip) == nil ? "" : clip.trimmingCharacters(in: .whitespacesAndNewlines)
+        showOpenLink = true
     }
 
     func openConversation(_ uid: Int) {

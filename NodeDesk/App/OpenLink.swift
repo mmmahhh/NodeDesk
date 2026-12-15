@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// ⌘L 剪贴板里没有帖子链接时，粘贴或输入链接
+/// ⌘L：粘贴或输入帖子链接；剪贴板里有帖子链接时预先填好
 struct OpenLinkSheet: View {
     @ObservedObject var app: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -28,6 +28,7 @@ struct OpenLinkSheet: View {
             }
         }
         .padding(16)
+        .onAppear { text = app.openLinkPrefill }
     }
 
     private func open() {

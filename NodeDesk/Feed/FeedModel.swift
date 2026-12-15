@@ -41,6 +41,9 @@ final class FeedModel: ObservableObject {
     @Published var unreadOnly: Bool { didSet { defaults.set(unreadOnly, forKey: Self.unreadOnlyKey) } }
     @Published private(set) var hotRange: HotRange
     @Published var lotteryStatus: LotteryStatus { didSet { defaults.set(lotteryStatus.rawValue, forKey: Self.lotteryStatusKey) } }
+    /// 屏蔽规则和"全部里藏推广"由 AppModel 从 Preferences 同步过来
+    @Published var contentFilter = ContentFilter(rules: [], blockedUsers: [])
+    @Published var hidePromotion = false
     private(set) var nextPage = 1
     private(set) var maxPage = 1
 
@@ -160,16 +163,23 @@ final class FeedModel: ObservableObject {
     private var hidesSold: Bool { hideSold && !isLottery }
     private var hidesRead: Bool { unreadOnly && query == nil && !isHot }
     private var filtersLottery: Bool { isLottery && lotteryStatus != .all }
+    private var hidesPromotion: Bool { hidePromotion && category == "all" && query == nil }
+    static let promotionCategory = "promotion"
 
-    var isFiltering: Bool { hidesSold || hidesRead || filtersLottery }
+    var isFiltering: Bool { hidesSold || hidesRead || filtersLottery || hidesPromotion || !contentFilter.isEmpty }
+    /// 屏蔽规则在用（"显示全部"关不掉它们）
+    var hasBlockRules: Bool { !contentFilter.isEmpty || hidesPromotion }
 
     /// 过滤后的列表。keeping：当前打开的帖子永远保留（打开就记为已读，否则会立刻从列表消失）。
     /// 藏已出：抽奖里不生效。只看未读：置顶不藏，搜索和热门不按已读过滤（和脚本一致）。
+    /// 屏蔽规则：哪里都生效，置顶也藏（用户主动屏蔽的）。
     func visibleItems(keeping postId: Int?) -> [FeedItem] {
         guard isFiltering else { return items }
         let wantEnded = lotteryStatus == .ended
         return items.filter { item in
             if item.postId == postId { return true }
+            if hidesPromotion, item.categoryKey == Self.promotionCategory { return false }
+            if contentFilter.hides(title: item.title, author: item.authorName) { return false }
             if hidesSold, Self.isSold(item.title) { return false }
             if hidesRead, !item.isPinned, newReplies(item) == 0 { return false }
             if filtersLottery, Lottery.isEnded(item) != wantEnded { return false }

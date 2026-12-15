@@ -44,7 +44,7 @@ final class SiteClient {
 
     // MARK: - 路径
 
-    private static let categoryPattern = /^[a-z0-9-]{1,32}$/
+    static let categoryPattern = /^[a-z0-9-]{1,32}$/
 
     static func feedPath(category: String, sort: FeedSort, page: Int) throws -> String {
         guard page >= 1 else { throw SiteError.badPath }
@@ -211,6 +211,44 @@ final class SiteClient {
         return quota
     }
 
+    /// 站点投票接口要的签名头：值留空，页面脚本（nodedesk.js）按官网 vote.js 的算法现算现填
+    static let signedRequest = ["x-dynamic-sign": ""]
+
+    /// 帖子里的投票：不缓存（票数随时变）
+    func pollInfo(id: Int) async throws -> PollInfo {
+        guard id > 0 else { throw SiteError.badPath }
+        let raw = try await transport.http("/api/vote/info/\(id)", method: "GET", body: nil, headers: Self.signedRequest)
+        let envelope: PollInfoEnvelope = try Self.decodeAPI(raw.text)
+        return envelope.vote
+    }
+
+    /// 投票（提交后不可修改）；调用方先让用户确认。站点明确拒绝抛 PollRejected，其他失败结果不明
+    func votePoll(itemIds: [Int]) async throws {
+        guard !itemIds.isEmpty, itemIds.allSatisfy({ $0 > 0 }), Set(itemIds).count == itemIds.count else { throw SiteError.badPath }
+        _ = try await signedPollWrite("/api/vote/voteforitem", body: ["ids": itemIds])
+    }
+
+    /// 创建投票（站点编辑器同款接口），返回投票 id；创建后不可修改，调用方先让用户确认
+    func createPoll(_ poll: PollDraft) async throws -> Int {
+        guard poll.validationMessage == nil else { throw SiteError.badPath }
+        let text = try await signedPollWrite("/api/vote/info", body: ["title": poll.trimmedTitle, "multiple": !poll.single,
+                                                                       "isPublic": poll.isPublic, "items": poll.trimmedItems])
+        let result: PollCreated = try Self.decodeAPI(text)
+        guard let id = result.vote?.id, id > 0 else { throw SiteError.structureChanged }
+        return id
+    }
+
+    /// 投票接口的写请求：带签名、不自动重发。站点明确回了 success:false 才能确定没生效，抛 PollRejected
+    private func signedPollWrite(_ path: String, body: [String: Any]) async throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: body)
+        // 非 2xx 抛出的 SiteError.network 和超时（也是 network）分不开，交给调用方当结果不明
+        let raw = try await transport.http(path, method: "POST", body: data, headers: Self.signedRequest)
+        // 看不懂的回应不算成功：交给调用方当结果不明
+        guard let envelope = try? JSONDecoder().decode(APIEnvelope.self, from: Data(raw.text.utf8)) else { throw SiteError.structureChanged }
+        guard envelope.success else { throw PollRejected(message: envelope.message ?? "操作失败") }
+        return raw.text
+    }
+
     // MARK: - 写
 
     /// 点赞 / 投喂；返回操作后的计数（站点没给就是 nil）
@@ -235,12 +273,12 @@ final class SiteClient {
         }
     }
 
-    /// 发新帖；返回新帖 id（站点没给就是 nil）
-    func newDiscussion(title: String, category: String, content: String) async throws -> Int? {
-        guard category.wholeMatch(of: Self.categoryPattern) != nil else { throw SiteError.badPath }
+    /// 发新帖；返回新帖 id（站点没给就是 nil）。rank 是阅读限制：0 公开、1…20 需要的等级、255 私有
+    func newDiscussion(title: String, category: String, content: String, rank: Int) async throws -> Int? {
+        guard category.wholeMatch(of: Self.categoryPattern) != nil, ReadLimit.isValid(rank) else { throw SiteError.badPath }
         let result: NewPostResult = try await postJSON("/api/content/new-discussion",
                                                        body: ["title": title, "category": category, "content": content,
-                                                              "mode": "new-discussion", "rank": 0],
+                                                              "mode": "new-discussion", "rank": rank],
                                                        invalidating: .newDiscussion)
         return result.postId
     }

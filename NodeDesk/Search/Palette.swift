@@ -4,6 +4,8 @@ import Foundation
 enum PaletteAction: Equatable {
     case search(query: String, scope: String?)
     case openPost(Int)
+    /// 输入框里粘贴的帖子链接（保留页码和楼层）
+    case openLink(String)
     case channel(String)
     case community(CommunityModel.Tab, findName: String? = nil)
     case inbox
@@ -13,6 +15,7 @@ enum PaletteAction: Equatable {
     case checkIn
     case toggleAppearance
     case openSite(String)
+    case exportMarkdown
 }
 
 struct PaletteItem: Identifiable, Equatable {
@@ -46,6 +49,7 @@ enum Palette {
         var loaded: [FeedItem] = []
         var categories: [Category] = []
         var isLoggedIn = false
+        var isReadingPost = false
         var checkedInToday = false
         var scopeName: (String) -> String = { $0 }
     }
@@ -89,6 +93,13 @@ enum Palette {
     // MARK: 有输入
 
     private static func resultSections(_ q: String, _ input: Input) -> [PaletteSection] {
+        // 粘贴的是帖子链接：只给「打开帖子」，回车直接打开
+        if case let .openPost(id, page, floor)? = ReaderNavigationPolicy.postLink(in: q) {
+            let hint = floor.map { "第 \($0) 楼" } ?? "第 \(page) 页"
+            return [PaletteSection(kind: .results, title: "链接", items: [
+                PaletteItem(id: "link", title: "打开帖子 #\(id)", hint: hint, icon: .symbol("link"), action: .openLink(q)),
+            ])]
+        }
         let scopeText = input.scope.map { "在「\(input.scopeName($0))」搜索" } ?? "在全站搜索"
         var top = [PaletteItem(id: "search", title: "\(scopeText)「\(q)」", hint: "回车", icon: .symbol("magnifyingglass"),
                                action: .search(query: q, scope: input.scope))]
@@ -184,6 +195,9 @@ enum Palette {
             cmd("members", "查找社区用户", "社区广场", "person.crop.circle.badge.questionmark", .community(.find), "member yh 用户"),
             cmd("theme", "切换深浅色", "外观", "circle.lefthalf.filled", .toggleAppearance, "theme dark light 主题 深色 浅色"),
         ]
+        if input.isReadingPost {
+            list.append(cmd("export", "导出当前帖子为 Markdown", "⌘S", "square.and.arrow.down", .exportMarkdown, "md export dc 导出 保存 markdown"))
+        }
         let done = input.isLoggedIn && input.checkedInToday
         let login = input.isLoggedIn ? nil : "需登录"
         list.insert(cmd("checkin", done ? "每日随机签到（今日已签）" : "每日随机签到", login ?? (done ? "已完成" : "鸡腿"),

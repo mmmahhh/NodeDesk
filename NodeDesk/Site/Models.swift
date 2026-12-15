@@ -289,6 +289,109 @@ struct NewPostResult: Decodable, Sendable {
     let postId: Int?
 }
 
+/// 帖子里的投票（GET /api/vote/info/<id> 的 vote）。字段按站点 vote.js 核对，未在登录态实测
+struct PollInfo: Decodable, Sendable, Equatable {
+    struct Item: Decodable, Sendable, Equatable {
+        let id: Int
+        let text: String
+        /// 夹到 0…maxCount：站点没给或给了怪值都不至于算崩
+        let count: Int
+        let voted: Bool
+
+        static let maxCount = 1_000_000_000
+
+        private enum CodingKeys: String, CodingKey { case vote_item_id, text, count, voted }
+
+        init(id: Int, text: String, count: Int = 0, voted: Bool = false) {
+            self.id = id
+            self.text = text
+            self.count = min(max(count, 0), Self.maxCount)
+            self.voted = voted
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(id: try c.decode(Int.self, forKey: .vote_item_id),
+                      text: try c.decode(String.self, forKey: .text),
+                      count: try c.decodeIfPresent(Int.self, forKey: .count) ?? 0,
+                      voted: try c.decodeFlexibleBoolIfPresent(forKey: .voted))
+        }
+    }
+
+    let id: Int
+    let title: String
+    let isPublic: Bool
+    let multiple: Bool
+    let locked: Bool
+    let items: [Item]
+
+    private enum CodingKeys: String, CodingKey { case id, title, isPublic, multiple, locked, items }
+
+    init(id: Int, title: String, isPublic: Bool = true, multiple: Bool = false, locked: Bool = false, items: [Item]) {
+        self.id = id
+        self.title = title
+        self.isPublic = isPublic
+        self.multiple = multiple
+        self.locked = locked
+        self.items = items
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try c.decode(Int.self, forKey: .id), title: try c.decode(String.self, forKey: .title),
+                  isPublic: try c.decodeFlexibleBoolIfPresent(forKey: .isPublic),
+                  multiple: try c.decodeFlexibleBoolIfPresent(forKey: .multiple),
+                  locked: try c.decodeFlexibleBoolIfPresent(forKey: .locked), items: try c.decode([Item].self, forKey: .items))
+    }
+
+    /// 同站点：投过才显示结果
+    var hasVoted: Bool { items.contains(where: \.voted) }
+
+    var total: Int {
+        items.reduce(0) { sum, item in
+            let (r, overflow) = sum.addingReportingOverflow(item.count)
+            return overflow ? Int.max : r
+        }
+    }
+
+    /// 0…100 的整数；零票时 0
+    func percent(_ item: Item) -> Int {
+        let total = total
+        guard total > 0 else { return 0 }
+        return min(max(Int((Double(item.count) * 100 / Double(total)).rounded()), 0), 100)
+    }
+}
+
+struct PollInfoEnvelope: Decodable, Sendable { let vote: PollInfo }
+
+struct PollCreated: Decodable, Sendable {
+    struct Vote: Decodable, Sendable { let id: Int }
+    let vote: Vote?
+}
+
+/// 站点明确拒绝了投票相关的写请求（可以放心重试）
+struct PollRejected: Error, Equatable { let message: String }
+
+/// 发起投票时填的内容；校验文案同站点编辑器
+struct PollDraft: Equatable, Sendable {
+    var title = ""
+    var items = ["", ""]
+    var single = true
+    var isPublic = true
+
+    var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var trimmedItems: [String] { items.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } }
+
+    var validationMessage: String? {
+        if trimmedTitle.isEmpty { return "标题不可以为空白" }
+        if items.isEmpty || trimmedItems.contains(where: \.isEmpty) { return "不可以有空白选项" }
+        return nil
+    }
+
+    /// 插进正文的写法（同站点编辑器，前后留空格）
+    static func embed(id: Int) -> String { " nsapp://vote?id=\(id) " }
+}
+
 struct UserProfile: Decodable, Sendable, Hashable {
     struct Role: Decodable, Sendable, Hashable {
         let display_text: String
@@ -351,5 +454,10 @@ extension KeyedDecodingContainer {
         if let s = try? decode(String.self, forKey: key) { return s == "1" || s.lowercased() == "true" }
         if try decodeNil(forKey: key) { return false }
         throw DecodingError.typeMismatch(Bool.self, .init(codingPath: codingPath + [key], debugDescription: "expected bool/int"))
+    }
+
+    /// 缺字段当 false；字段在但类型不对仍然报错
+    func decodeFlexibleBoolIfPresent(forKey key: Key) throws -> Bool {
+        contains(key) ? try decodeFlexibleBool(forKey: key) : false
     }
 }

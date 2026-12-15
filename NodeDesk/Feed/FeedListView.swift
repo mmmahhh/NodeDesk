@@ -71,6 +71,8 @@ struct FeedListView: View {
         .navigationSubtitle(feed.items.isEmpty ? "" : "\(visible.count) 条" + (hidden > 0 ? " · 已隐藏 \(hidden) 条" : ""))
         .toolbar {
             ToolbarItemGroup {
+                Button { app.openClipboardLink() } label: { Label("打开链接", systemImage: "link") }
+                    .help("打开帖子链接：剪贴板里有就直接打开，没有就粘贴（⌘L）")
                 Button { feed.refresh() } label: { Label("刷新", systemImage: "arrow.clockwise") }
                     .disabled(feed.phase == .loading)
             }
@@ -108,14 +110,18 @@ struct FeedListView: View {
             ContentUnavailableView {
                 Label("这一页都被过滤了", systemImage: "line.3.horizontal.decrease.circle")
             } description: {
-                Text("已隐藏 \(hidden) 条")
+                Text("已隐藏 \(hidden) 条" + (feed.hasBlockRules ? "（含设置里的屏蔽规则）" : ""))
             } actions: {
                 if feed.hasMore { Button("加载更多") { feed.loadMore() } }
-                Button("显示全部") {
-                    feed.hideSold = false
-                    feed.unreadOnly = false
-                    feed.lotteryStatus = .all
+                // "显示全部"只解除临时开关；屏蔽规则要去设置里改，不提供绕过
+                if feed.hideSold || feed.unreadOnly || (feed.isLottery && feed.lotteryStatus != .all) {
+                    Button("显示全部") {
+                        feed.hideSold = false
+                        feed.unreadOnly = false
+                        feed.lotteryStatus = .all
+                    }
                 }
+                if feed.hasBlockRules { SettingsLink { Text("调整屏蔽规则") } }
             }
         } else if feed.items.isEmpty {
             switch feed.phase {

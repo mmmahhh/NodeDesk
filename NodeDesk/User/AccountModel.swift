@@ -66,6 +66,7 @@ final class AccountModel: ObservableObject {
     private var loadToken = 0
     private var checkInToken = 0
     private var checkInTask: Task<Void, Never>?
+    private var isAutoCheckIn = false
     private let source: AccountSource
     private let store: CheckInStore
     private let now: () -> Date
@@ -80,9 +81,13 @@ final class AccountModel: ObservableObject {
 
     // MARK: - 签到
 
-    func checkIn(random: Bool, uid: Int) {
-        guard !isCheckingIn, uid > 0 else { return }
+    /// 返回是否接受（正在签到时不接受）。
+    /// stillWanted：自动签到传入，真正发请求前再核对一次开关；关掉开关时调 cancelAutoCheckIn
+    @discardableResult
+    func checkIn(random: Bool, uid: Int, stillWanted: (@MainActor () -> Bool)? = nil) -> Bool {
+        guard !isCheckingIn, uid > 0 else { return false }
         checkInToken += 1
+        isAutoCheckIn = stillWanted != nil
         let token = checkInToken
         // 按提交时的日期记：零点前提交、零点后才返回的，不能把第二天记成已签到
         let submittedAt = now()
@@ -91,7 +96,7 @@ final class AccountModel: ObservableObject {
         checkInTask = Task {
             defer { if token == checkInToken { isCheckingIn = false } }
             // reset 发生在任务开始前：旧账号的签到不发出
-            guard token == checkInToken, !Task.isCancelled else { return }
+            guard token == checkInToken, !Task.isCancelled, stillWanted?() ?? true else { return }
             do {
                 let outcome = try await source.checkIn(random: random, uid: uid)
                 guard token == checkInToken else { return }
@@ -107,6 +112,16 @@ final class AccountModel: ObservableObject {
                 if !e.isSilent { checkInMessage = "签到失败：\(e.localizedDescription)" }
             }
         }
+        return true
+    }
+
+    /// 关闭自动签到 / 退出登录：取消还没完成的自动签到（手动的不动）
+    func cancelAutoCheckIn() {
+        guard isCheckingIn, isAutoCheckIn else { return }
+        checkInToken += 1
+        checkInTask?.cancel()
+        checkInTask = nil
+        isCheckingIn = false
     }
 
     // MARK: - 账户页

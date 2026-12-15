@@ -50,7 +50,7 @@ struct ReaderHTMLTests {
     @Test func floorHasSanitizedBodyAndActions() {
         let html = ReaderHTML.document(doc([floor(3, uid: 2, html: "<p>正文<img class=\"sticker\" src=\"https://x/y.png\"></p>")]),
                                        dark: true, opOnly: false)
-        #expect(html.contains("<html lang=\"zh-CN\" class=\"dark\">"))
+        #expect(html.contains("<html lang=\"zh-CN\" class=\"dark size-standard\">"))
         #expect(html.contains("<section id=\"f3\""))
         #expect(html.contains("<p>正文<img class=\"sticker\" src=\"https://x/y.png\"></p>"))
         #expect(html.contains("href=\"nodedesk://quote?floor=3\""))

@@ -6,6 +6,8 @@ struct ConversationView: View {
     @ObservedObject var inbox: InboxModel
     @State private var isSending = false
     @State private var error: String?
+    @State private var showStickers = false
+    @FocusState private var focused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -61,6 +63,7 @@ struct ConversationView: View {
         let text = Binding(get: { inbox.drafts[peer] ?? "" }, set: { inbox.drafts[peer] = $0 })
         return VStack(alignment: .trailing, spacing: 6) {
             TextEditor(text: text)
+                .focused($focused)
                 .frame(minHeight: 48, maxHeight: 120)
                 .scrollContentBackground(.hidden)
                 .padding(6)
@@ -68,15 +71,39 @@ struct ConversationView: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
                 .disabled(!app.canWrite)
                 .accessibilityLabel("私信内容")
+                .modifier(ImageDropModifier(uploads: app.uploads, editor: editorKey(peer), isStillValid: uploadTarget(peer),
+                                            insert: { append($0, to: peer) }))
+                .modifier(ImagePasteModifier(uploads: app.uploads, editor: editorKey(peer), isFocused: focused,
+                                             isStillValid: uploadTarget(peer), insert: { append($0, to: peer) }))
             HStack {
+                if app.canWrite {
+                    EditorTools(uploads: app.uploads, editor: editorKey(peer), isStillValid: uploadTarget(peer),
+                                insert: { append($0, to: peer) }, showStickers: $showStickers, isFocused: focused)
+                }
                 if let error { Text(error).foregroundStyle(.red).font(.callout) }
                 Spacer()
                 Button(isSending ? "发送中…" : "发送") { send(text.wrappedValue, to: peer) }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!app.canWrite || isSending || text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!app.canWrite || isSending || app.uploads.isUploading(editorKey(peer)) || text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(12)
+    }
+
+    private func editorKey(_ peer: Int) -> String { "message:\(peer)" }
+
+    /// 上传开始时记下会话和对话对象；写回前都没变才插入
+    private func uploadTarget(_ peer: Int) -> @MainActor () -> Bool {
+        let session = app.sessionID
+        let generation = inbox.draftGeneration[peer]
+        return { [app, inbox] in
+            app.sessionID == session && inbox.currentPeer == peer && inbox.draftGeneration[peer] == generation
+        }
+    }
+
+    private func append(_ snippet: String, to peer: Int) {
+        let c = inbox.drafts[peer] ?? ""
+        inbox.drafts[peer] = c + (c.isEmpty || c.hasSuffix("\n") || snippet.hasPrefix(":") ? "" : "\n") + snippet
     }
 
     private func send(_ content: String, to peer: Int) {

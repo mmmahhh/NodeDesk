@@ -84,7 +84,7 @@ struct AccountView: View {
 
     @ViewBuilder private var progress: some View {
         if let coin = app.myProfile?.coin {
-            let level = LevelProgress(coin: coin)
+            let level = LevelProgress(coin: coin, extended: app.prefs.extendedLevel)
             let color = LevelBadge.color(level.level)
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .firstTextBaseline) {
@@ -120,10 +120,12 @@ struct AccountView: View {
         .card(padding: 18)
     }
 
-    /// Lv0 ~ Lv6 每级门槛，当前级高亮
+    /// 7 级门槛（Lv0 ~ Lv6；续算时跟着当前级往后移），当前级高亮
     private func ladder(current: Int) -> some View {
-        HStack(spacing: 4) {
-            ForEach(0...LevelProgress.maxLevel, id: \.self) { lv in
+        let cap = app.prefs.extendedLevel ? LevelProgress.extendedMaxLevel : LevelProgress.maxLevel
+        let top = min(max(LevelProgress.maxLevel, current + 1), cap)
+        return HStack(spacing: 4) {
+            ForEach((top - LevelProgress.maxLevel)...top, id: \.self) { lv in
                 let reached = lv <= current
                 VStack(spacing: 3) {
                     Text("Lv\(lv)").font(.caption.weight(lv == current ? .bold : .regular))

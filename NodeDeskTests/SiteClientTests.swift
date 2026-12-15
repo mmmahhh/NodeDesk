@@ -12,6 +12,8 @@ final class FakeTransport: SiteTransport {
     }
 
     var calls: [Call] = []
+    /// 带了签名标记（x-dynamic-sign）的请求路径
+    var signedPaths: [String] = []
     var responses: [String: String] = [:]   // path -> response text
     var errors: [String: Error] = [:]       // path -> 抛出的错误
     var postPage: PostPage?
@@ -20,6 +22,7 @@ final class FakeTransport: SiteTransport {
 
     func http(_ path: String, method: String, body: Data?, headers: [String: String]) async throws -> HTTPRaw {
         calls.append(Call(path: path, method: method, body: body.map { String(decoding: $0, as: UTF8.self) }, csrf: headers["csrf-token"]))
+        if headers["x-dynamic-sign"] != nil { signedPaths.append(path) }
         if let error = errors[path] { throw error }
         return HTTPRaw(status: 200, retryAfter: nil, challenge: false, loginRequired: false,
                        text: responses[path] ?? "{\"success\":true}")
@@ -190,7 +193,7 @@ final class FakeTransport: SiteTransport {
         #expect(try await client.vote(.upvote, commentId: 11, postId: 5) == 4)
         #expect(try await client.vote(.like, commentId: 11, postId: 5) == nil)
         #expect(try await client.setCollected(false, postId: 5) == false)
-        #expect(try await client.newDiscussion(title: "t", category: "tech", content: "c") == 123)
+        #expect(try await client.newDiscussion(title: "t", category: "tech", content: "c", rank: 0) == 123)
         try await client.setFollowing(true, uid: 7)
         try await client.setFollowing(false, uid: 7)
         #expect(t.calls.map(\.path) == ["/api/statistics/upvote", "/api/statistics/like", "/api/statistics/collection",
@@ -203,7 +206,16 @@ final class FakeTransport: SiteTransport {
         #expect(body(2) == ["postId": 5, "action": "remove"])
         #expect(body(3) == ["title": "t", "category": "tech", "content": "c", "mode": "new-discussion", "rank": 0])
         #expect(body(4) == ["followed_member_id": 7])
-        await #expect(throws: SiteError.badPath) { _ = try await client.newDiscussion(title: "t", category: "../x", content: "c") }
+        await #expect(throws: SiteError.badPath) { _ = try await client.newDiscussion(title: "t", category: "../x", content: "c", rank: 0) }
+        // 阅读限制：0、1、20、255 放行，其余不发请求
+        let before = t.calls.count
+        for bad in [-1, 21, 256] {
+            await #expect(throws: SiteError.badPath) { _ = try await client.newDiscussion(title: "t", category: "tech", content: "c", rank: bad) }
+        }
+        #expect(t.calls.count == before)
+        for ok in [1, 20, 255] { _ = try await client.newDiscussion(title: "t", category: "tech", content: "c", rank: ok) }
+        #expect(t.calls.count == before + 3)
+        #expect(try JSONSerialization.jsonObject(with: Data(t.calls.last!.body!.utf8)) as? [String: AnyHashable] == ["title": "t", "category": "tech", "content": "c", "mode": "new-discussion", "rank": 255])
     }
 
     @Test func userAndQuotaReadsDecode() async throws {
@@ -220,5 +232,31 @@ final class FakeTransport: SiteTransport {
         #expect(try await client.freeLikeQuota().remaining == 2)
         _ = try await client.freeLikeQuota()
         #expect(t.calls.filter { $0.path.hasPrefix("/api/progress") }.count == 2)   // 额度不缓存
+    }
+}
+
+@MainActor
+@Suite struct CreatePollTests {
+    @Test func createPollSignedAndValidated() async throws {
+        let t = FakeTransport()
+        let client = SiteClient(transport: t)
+        t.responses["/api/vote/info"] = #"{"success":true,"vote":{"id":321}}"#
+        let poll = PollDraft(title: "  用哪家？ ", items: [" A ", "B"], single: false, isPublic: false)
+        #expect(try await client.createPoll(poll) == 321)
+        #expect(t.calls.last?.path == "/api/vote/info" && t.calls.last?.method == "POST" && t.signedPaths == ["/api/vote/info"])
+        #expect(try JSONSerialization.jsonObject(with: Data(t.calls.last!.body!.utf8)) as? [String: AnyHashable]
+                == ["title": "用哪家？", "items": ["A", "B"], "multiple": true, "isPublic": false])
+        #expect(PollDraft.embed(id: 321) == " nsapp://vote?id=321 ")
+        let before = t.calls.count
+        for bad in [PollDraft(title: " ", items: ["A"]), PollDraft(title: "t", items: ["A", "  "]), PollDraft(title: "t", items: [])] {
+            await #expect(throws: SiteError.badPath) { _ = try await client.createPoll(bad) }
+        }
+        #expect(t.calls.count == before)
+        t.responses["/api/vote/info"] = #"{"success":false,"message":"太频繁"}"#
+        await #expect(throws: PollRejected(message: "太频繁")) { _ = try await client.createPoll(PollDraft(title: "t", items: ["A"])) }
+        t.responses["/api/vote/info"] = #"{"success":true}"#
+        await #expect(throws: SiteError.structureChanged) { _ = try await client.createPoll(PollDraft(title: "t", items: ["A"])) }
+        #expect(PollDraft().validationMessage == "标题不可以为空白")
+        #expect(PollDraft(title: "t").validationMessage == "不可以有空白选项")
     }
 }

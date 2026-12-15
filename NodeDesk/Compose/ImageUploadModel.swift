@@ -19,17 +19,39 @@ final class ImageUploadModel: ObservableObject {
 
     func isUploading(_ editor: String) -> Bool { progress[editor] != nil }
 
+    /// 插入格式（设置里选），AppModel 同步
+    var insertFormat: ImageInsertFormat = .markdown
+
     /// - editor：编辑器标识（如 "reply:123"、"compose"），同一编辑器同时只跑一批
     /// - isStillValid：写回前调用，核对会话和草稿代次
     func upload(_ urls: [URL], editor: String, isStillValid: @escaping @MainActor () -> Bool,
                 insert: @escaping @MainActor (String) -> Void) {
-        guard !urls.isEmpty, !isUploading(editor) else { return }
+        guard !urls.isEmpty else { return }
+        start(count: urls.count, editor: editor, isStillValid: isStillValid, insert: insert) {
+            try await UploadFile.read(urls)
+        }
+    }
+
+    /// 粘贴的图片数据：在后台转换、校验大小后上传
+    func upload(pastedImage data: Data, editor: String, now: Date = Date(), isStillValid: @escaping @MainActor () -> Bool,
+                insert: @escaping @MainActor (String) -> Void) {
+        let name = "paste-\(Int(now.timeIntervalSince1970))"
+        start(count: 1, editor: editor, isStillValid: isStillValid, insert: insert) {
+            [await Task.detached(priority: .userInitiated) { PastedImages.encode(data, name: name) }.value]
+        }
+    }
+
+    private func start(count: Int, editor: String, isStillValid: @escaping @MainActor () -> Bool,
+                       insert: @escaping @MainActor (String) -> Void,
+                       read: @escaping @Sendable () async throws -> [Result<UploadFile, UploadError>]) {
+        guard !isUploading(editor) else { error = "上一批图片还在上传，传完再试"; return }
         guard let key = key(), !key.isEmpty else { error = UploadError.noKey.localizedDescription; return }
         error = nil
         batchSerial += 1
         let batch = batchSerial
+        let format = insertFormat
         batches[editor] = batch
-        progress[editor] = (0, urls.count)
+        progress[editor] = (0, count)
         tasks[editor] = Task { [client] in
             // 只清理自己这一批：取消后新批次可能已经占了同一个编辑器
             defer {
@@ -41,7 +63,7 @@ final class ImageUploadModel: ObservableObject {
             }
             let results: [Result<UploadFile, UploadError>]
             do {
-                results = try await UploadFile.read(urls)
+                results = try await read()
             } catch {
                 if self.isCurrent(batch, editor), isStillValid() { self.error = error.localizedDescription }
                 return
@@ -56,7 +78,7 @@ final class ImageUploadModel: ObservableObject {
                     do {
                         let url = try await client.upload(file, key: key)
                         guard self.isCurrent(batch, editor), isStillValid() else { return }
-                        insert("![](\(url.absoluteString))")
+                        insert(format.text(for: url))
                     } catch {
                         guard self.isCurrent(batch, editor), isStillValid() else { return }
                         failures.append("\(file.name)：\(error.localizedDescription)")

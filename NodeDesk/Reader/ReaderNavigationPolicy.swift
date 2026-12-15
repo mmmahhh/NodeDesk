@@ -8,6 +8,10 @@ enum ReaderAction: Sendable, Equatable {
     case like(Int)
     /// 点了某层的头像 / 用户名，由界面换成 uid
     case user(floor: Int)
+    /// 帖子里的投票卡片：在系统浏览器打开这一楼
+    case webPoll(floor: Int)
+    /// 帖子里的投票卡片：在 App 里投票
+    case pollVote(floor: Int, id: Int)
     case openPost(id: Int, page: Int, floor: Int?)
     case external(URL)
 }
@@ -36,6 +40,10 @@ enum ReaderNavigationPolicy {
             case "upvote": return .action(.upvote(floor))
             case "like": return .action(.like(floor))
             case "user": return .action(.user(floor: floor))
+            case "webpoll": return .action(.webPoll(floor: floor))
+            case "pollvote":
+                guard let id = comps.queryItems?.first(where: { $0.name == "id" })?.value.flatMap(asciiInt), id > 0 else { return .cancel }
+                return .action(.pollVote(floor: floor, id: id))
             default: return .cancel
             }
         }

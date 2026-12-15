@@ -41,9 +41,10 @@ enum FanList: String, CaseIterable, Identifiable, Sendable {
     var path: String { self == .follow ? "/api/fans/follow" : "/api/fans/fans" }
 }
 
-/// 等级：升到 Lv 需要 100 × Lv² 鸡腿，站点官方最高 Lv6
+/// 等级：升到 Lv 需要 100 × Lv² 鸡腿，站点官方最高 Lv6；extended 时按同一公式续算到 Lv20（和脚本一致）
 struct LevelProgress: Equatable {
     static let maxLevel = 6
+    static let extendedMaxLevel = 20
 
     let level: Int
     /// 下一级门槛；满级为 nil
@@ -53,11 +54,12 @@ struct LevelProgress: Equatable {
 
     static func threshold(_ level: Int) -> Int { 100 * level * level }
 
-    init(coin: Int) {
+    init(coin: Int, extended: Bool = false) {
+        let top = extended ? Self.extendedMaxLevel : Self.maxLevel
         var level = 0
-        while level < Self.maxLevel, Self.threshold(level + 1) <= coin { level += 1 }
+        while level < top, Self.threshold(level + 1) <= coin { level += 1 }
         self.level = level
-        guard level < Self.maxLevel else {
+        guard level < top else {
             nextThreshold = nil
             fraction = 1
             return

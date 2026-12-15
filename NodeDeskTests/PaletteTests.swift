@@ -179,6 +179,16 @@ private func read(_ id: Int, _ title: String) -> ReadingHistory.Entry {
 @Suite struct PaletteTests {
     private let categories = [Category(key: "daily", cn_text: "日常", adminOnly: nil), Category(key: "tech", cn_text: "技术", adminOnly: nil)]
 
+    @Test func pastedPostLinkOpensDirectly() {
+        for (q, hint) in [(" https://www.nodeseek.com/post-1132575-1 ", "第 1 页"), ("www.nodeseek.com/post-9-2#15", "第 15 楼")] {
+            let items = Palette.flat(Palette.sections(Palette.Input(query: q)))
+            #expect(items.count == 1 && items[0].hint == hint && items[0].title.hasPrefix("打开帖子 #"))
+            #expect(items[0].action == .openLink(q.trimmingCharacters(in: .whitespaces)))
+        }
+        let other = Palette.flat(Palette.sections(Palette.Input(query: "https://example.com/post-1-1")))
+        #expect(other.first?.id == "search")                   // 别的网站：照常搜索
+    }
+
     @Test func emptyQueryShowsHistoryReadingAndCommands() {
         var input = Palette.Input(history: (0..<12).map { .init(query: "q\($0)", scope: $0 == 0 ? "daily" : nil) },
                                   reading: [read(1, "搬瓦工补货")], categories: categories)

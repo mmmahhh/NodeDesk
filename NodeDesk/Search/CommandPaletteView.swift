@@ -15,6 +15,7 @@ struct CommandPaletteView: View {
     private var input: Palette.Input {
         Palette.Input(query: query, scope: scope, history: app.searchHistory.entries, reading: app.readingHistory.entries,
                       loaded: feed.items, categories: app.categories, isLoggedIn: app.user != nil,
+                      isReadingPost: app.detail == .post && app.reader.info != nil,
                       checkedInToday: app.user.map { app.account.isCheckedInToday(uid: $0.member_id) } ?? false,
                       scopeName: app.categoryName)
     }

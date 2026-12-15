@@ -41,7 +41,7 @@ struct AccountMenu: View {
 
     private var header: some View {
         let p = app.myProfile
-        let level = p?.coin.map(LevelProgress.init(coin:))
+        let level = p?.coin.map { LevelProgress(coin: $0, extended: app.prefs.extendedLevel) }
         let color = LevelBadge.color(p?.rank ?? level?.level ?? 0)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {

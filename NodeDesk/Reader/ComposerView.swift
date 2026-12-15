@@ -35,6 +35,9 @@ struct ComposerView: View {
     @State private var isSending = false
     @State private var error: String?
     @State private var showStickers = false
+    @State private var showPreview = false
+    @State private var showPoll = false
+    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var focused: Bool
 
     private var text: Binding<String> {
@@ -69,20 +72,33 @@ struct ComposerView: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
                 .overlay(alignment: .topLeading) {
                     if text.wrappedValue.isEmpty {
-                        Text("写回复…").foregroundStyle(.tertiary).padding(.horizontal, 11).padding(.vertical, 6)
+                        Text("写下你的回复… 支持 ⌘V 粘贴或拖拽图片自动上传 NodeImage")
+                            .foregroundStyle(.tertiary).padding(.horizontal, 11).padding(.vertical, 6)
                             .allowsHitTesting(false)
                     }
                 }
                 .accessibilityLabel("回复内容")
                 .modifier(ImageDropModifier(uploads: app.uploads, editor: editorKey, isStillValid: uploadTarget(), insert: append))
+                .modifier(ImagePasteModifier(uploads: app.uploads, editor: editorKey, isFocused: focused,
+                                             isStillValid: uploadTarget(), insert: append))
+            if isExpanded && showPreview {
+                PreviewWebView(markdown: text.wrappedValue, dark: colorScheme == .dark,
+                               options: ReaderHTML.Options(textSize: app.prefs.textSize, foldLongCode: false))
+                    .frame(height: 140)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(.background))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
+            }
             if isExpanded {
             HStack {
                 EditorTools(uploads: app.uploads, editor: editorKey, isStillValid: uploadTarget(), insert: append,
-                            showStickers: $showStickers)
+                            showStickers: $showStickers, isFocused: focused, preview: $showPreview,
+                            poll: ($showPoll, app.polls))
                 if let error { Text(error).foregroundStyle(.red).font(.callout).lineLimit(2) }
                 Spacer()
-                Text("⌘↩ 发送").font(.caption).foregroundStyle(.secondary)
-                Button(isSending ? "发送中…" : "回复") { send() }
+                Text("⌘↩").font(.caption).foregroundStyle(.secondary)
+                Button { send() } label: { Label(isSending ? "发送中…" : "发送", systemImage: "paperplane") }
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(isSending || app.uploads.isUploading(editorKey)
                               || text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -103,7 +119,7 @@ struct ComposerView: View {
     /// 平时一行；获得焦点、有内容或有错误时展开
     private static let collapsedHeight: CGFloat = 22
     private var isExpanded: Bool {
-        focused || !text.wrappedValue.isEmpty || error != nil || showStickers || app.uploads.isUploading(editorKey)
+        focused || !text.wrappedValue.isEmpty || error != nil || showStickers || showPoll || showPreview || app.uploads.isUploading(editorKey)
     }
 
     private var editorKey: String { "reply:\(postId)" }

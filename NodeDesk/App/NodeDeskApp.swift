@@ -30,6 +30,9 @@ struct NodeDeskApp: App {
                     .keyboardShortcut("k")
                 Button("打开链接…") { app.openClipboardLink() }
                     .keyboardShortcut("l")
+                Button("导出为 Markdown…") { app.exportMarkdown() }
+                    .keyboardShortcut("s")
+                    .disabled(app.detail != .post || app.reader.info == nil || app.exporter.isExporting)
                 Divider()
                 if app.user == nil {
                     Button("登录…") { app.showLogin = true }
@@ -51,7 +54,7 @@ struct NodeDeskApp: App {
         Window("发新帖", id: "compose") {
             NewPostView(app: app, model: app.compose)
         }
-        .defaultSize(width: 680, height: 560)
+        .defaultSize(width: 920, height: 660)
         Settings {
             SettingsView(app: app)
         }
