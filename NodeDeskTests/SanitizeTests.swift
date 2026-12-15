@@ -37,6 +37,50 @@ import Foundation
 }
 
 @MainActor
+@Suite struct MagicTabsTests {
+    private let esc = "<span data-ansicode=\"27\"></span>"
+
+    private func sanitize(_ html: String) async throws -> String {
+        let r = JSRunner()
+        try await r.start()
+        return try await r.call("return JSON.stringify(NodeDesk.sanitizeHTML(html));", args: ["html": html])
+    }
+
+    @Test func ansiBecomesClassedSpans() async throws {
+        let html = "<pre><code class=\"language-ansi\">\(esc)[36m容器：\(esc)[32mKVM\(esc)[0m [US] \(esc)[1;4;41;37m 否 \(esc)[0m&lt;b&gt;</code></pre>"
+        let out = try await sanitize(html)
+        #expect(out == "<pre><code class=\"language-ansi\"><span class=\"a-fg36\">容器：</span><span class=\"a-fg32\">KVM</span> [US] "
+                + "<span class=\"a-b a-u a-fg37 a-bg41\"> 否 </span>&lt;b&gt;</code></pre>")
+        #expect(!out.contains("[0m") && !out.contains("data-ansicode"))
+    }
+
+    @Test func magicTabsBecomeRadioTabs() async throws {
+        let html = "<div class=\"nsk-magic-tabs\"><div class=\"nsk-magic-tab-title\">💻基本信息</div>\n"
+            + "<div class=\"nsk-magic-tab-body\"><pre><code class=\"language-ansi\">A</code></pre>\n</div>"
+            + "<div class=\"nsk-magic-tab-title\">🎬IP<b>质量</b></div>\n"
+            + "<div class=\"nsk-magic-tab-body\"><p>B</p></div></div>"
+        let out = try await sanitize(html)
+        #expect(out.hasPrefix("<div class=\"nd-tabs\"><input type=\"radio\" name=\"ndt"))
+        #expect(out.contains("checked=\"\"><label for=\"ndt"))
+        #expect(out.contains(">💻基本信息</label>") && out.contains(">🎬IP质量</label>"))
+        #expect(out.components(separatedBy: "type=\"radio\"").count == 3)
+        #expect(out.contains("<div class=\"nd-tab-panels\"><div class=\"nd-tab-body\"><pre>"))
+        #expect(out.contains("<div class=\"nd-tab-body\"><p>B</p></div></div></div>"))
+        #expect(!out.contains("nsk-magic"))
+    }
+
+    @Test func forgedTabsCannotInjectControls() async throws {
+        // 帖子作者伪造标签页结构：标题里的标签和输入框都只剩文字 / 被删除
+        let html = "<div class=\"nsk-magic-tabs\"><div class=\"nsk-magic-tab-title\"><img src=x onerror=alert(1)>t<input name=a></div>"
+            + "<div class=\"nsk-magic-tab-body\"><input type=\"radio\" onclick=\"x\"><form action=\"https://e.com\"><p>ok</p></form></div></div>"
+        let out = try await sanitize(html).lowercased()
+        #expect(!out.contains("onerror") && !out.contains("onclick") && !out.contains("<form") && !out.contains("<img"))
+        #expect(out.components(separatedBy: "<input").count == 2)   // 只有我们生成的一个
+        #expect(out.contains(">t</label>"))
+    }
+}
+
+@MainActor
 @Suite struct SafeURLTests {
     @Test func acceptsSiteRelativePaths() async throws {
         let r = JSRunner()

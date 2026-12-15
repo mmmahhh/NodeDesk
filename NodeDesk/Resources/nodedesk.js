@@ -47,7 +47,95 @@
       return u.protocol === 'https:' || u.protocol === 'http:';
     } catch { return false; }
   }
+  // 终端颜色（NQ / TQ 测评报告）：站点把 ESC 写成 <span data-ansicode="27">，后面跟 [..m。
+  // 在清洗前把整段代码按 SGR 重建成带 a-* 类名的 span（只用 textContent，不拼 HTML）。
+  function renderAnsi(root) {
+    root.querySelectorAll('code').forEach(code => {
+      const marks = code.querySelectorAll('span[data-ansicode="27"]');
+      if (!marks.length) return;
+      marks.forEach(m => m.replaceWith('\x1b'));
+      const text = code.textContent;
+      const doc = code.ownerDocument;
+      const st = {};
+      const push = (chunk) => {
+        chunk = chunk.replace(/\x1b/g, '');
+        if (!chunk) return;
+        const cls = [st.b && 'a-b', st.d && 'a-d', st.i && 'a-i', st.u && 'a-u',
+          st.fg && 'a-fg' + st.fg, st.bg && 'a-bg' + st.bg].filter(Boolean).join(' ');
+        if (!cls) { code.append(chunk); return; }
+        const span = doc.createElement('span');
+        span.className = cls;
+        span.textContent = chunk;
+        code.append(span);
+      };
+      code.textContent = '';
+      const re = /\x1b\[([\d;]*)([A-Za-z])/g;
+      let last = 0, m;
+      while ((m = re.exec(text))) {
+        push(text.slice(last, m.index));
+        last = re.lastIndex;
+        if (m[2] === 'm') applySGR(st, m[1]);
+      }
+      push(text.slice(last));
+    });
+  }
+  function applySGR(st, params) {
+    const codes = params === '' ? [0] : params.split(';').map(Number);
+    for (let i = 0; i < codes.length; i++) {
+      const c = codes[i];
+      if (c === 0) { for (const k of Object.keys(st)) delete st[k]; }
+      else if (c === 1) st.b = true;
+      else if (c === 2) st.d = true;
+      else if (c === 3) st.i = true;
+      else if (c === 4) st.u = true;
+      else if (c === 22) { st.b = false; st.d = false; }
+      else if (c === 23) st.i = false;
+      else if (c === 24) st.u = false;
+      else if ((c >= 30 && c <= 37) || (c >= 90 && c <= 97)) st.fg = c;
+      else if (c === 39) st.fg = 0;
+      else if ((c >= 40 && c <= 47) || (c >= 100 && c <= 107)) st.bg = c;
+      else if (c === 49) st.bg = 0;
+      else if (c === 38 || c === 48) i += codes[i + 1] === 5 ? 2 : codes[i + 1] === 2 ? 4 : 1;   // 256 / 真彩色：不支持，跳过参数
+    }
+  }
+
+  // 站点的「魔法标签页」（:::: tabs）。阅读区禁用 JS，改写成单选框 + label，
+  // 由 reader.css 用 :has() 切换。只在清洗之后生成：标题取纯文本，正文是已清洗的子树。
+  const TAB_PREFIX = 'ndt' + Math.random().toString(36).slice(2, 8);
+  let tabSeq = 0;
+  function buildTabs(root) {
+    root.querySelectorAll('div.nsk-magic-tabs').forEach(box => {
+      const doc = box.ownerDocument;
+      const titles = [...box.querySelectorAll(':scope > .nsk-magic-tab-title')];
+      const bodies = [...box.querySelectorAll(':scope > .nsk-magic-tab-body')];
+      if (!bodies.length) return;
+      const group = TAB_PREFIX + '-' + (++tabSeq);
+      const out = doc.createElement('div');
+      out.className = 'nd-tabs';
+      const panels = doc.createElement('div');
+      panels.className = 'nd-tab-panels';
+      bodies.forEach((body, i) => {
+        const input = doc.createElement('input');
+        input.type = 'radio';
+        input.name = group;
+        input.id = group + '-' + i;
+        if (i === 0) input.setAttribute('checked', '');
+        const label = doc.createElement('label');
+        label.htmlFor = input.id;
+        label.textContent = (titles[i]?.textContent || '').trim() || '第 ' + (i + 1) + ' 页';
+        out.append(input, label);
+        const panel = doc.createElement('div');
+        panel.className = 'nd-tab-body';
+        panel.append(...body.childNodes);
+        panels.append(panel);
+      });
+      out.append(panels);
+      box.replaceWith(out);
+    });
+  }
+
   function sanitize(root) {
+    renderAnsi(root);
     // 先删整棵危险子树，再处理其余元素（从后往前，保证展开未知标签时子节点仍会被检查）
     root.querySelectorAll([...DROP].join(',')).forEach(el => el.remove());
     const all = [...root.querySelectorAll('*')].reverse();
@@ -64,6 +152,7 @@
         }
       }
     }
+    buildTabs(root);
     return root.innerHTML;
   }
 
