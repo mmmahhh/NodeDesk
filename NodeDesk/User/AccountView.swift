@@ -6,16 +6,20 @@ struct AccountView: View {
     @ObservedObject var model: AccountModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            Picker("", selection: $model.tab) {
-                ForEach(AccountModel.Tab.allCases) { Text($0.rawValue).tag($0) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                header
+                Picker("", selection: $model.tab) {
+                    ForEach(AccountModel.Tab.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                content
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(10)
-            Divider()
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(20)
+            .frame(maxWidth: 820)
+            .frame(maxWidth: .infinity)
         }
         .navigationTitle("我的账户")
         .toolbar {
@@ -28,7 +32,42 @@ struct AccountView: View {
         }
     }
 
+    // MARK: - 头部
+
+    @ViewBuilder private var header: some View {
+        if let user = app.user {
+            let p = app.myProfile
+            HStack(spacing: 14) {
+                RingAvatar(uid: user.member_id, size: 56)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(user.member_name).font(.title3.bold())
+                        if let rank = p?.rank { LevelBadge(level: rank) }
+                    }
+                    Text("UID \(String(user.member_id))").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                HStack(spacing: 0) {
+                    StatItem(value: (p?.coin ?? 0).grouped, label: "鸡腿").frame(width: 80)
+                    StatItem(value: (p?.stardust ?? 0).grouped, label: "星辰").frame(width: 80)
+                    StatItem(value: (p?.follows ?? 0).grouped, label: "关注").frame(width: 70)
+                    StatItem(value: (p?.fans ?? 0).grouped, label: "粉丝").frame(width: 70)
+                }
+            }
+            .card()
+        }
+    }
+
     @ViewBuilder private var content: some View {
+        if let error = model.error {
+            VStack(spacing: 10) {
+                Label("加载失败", systemImage: "exclamationmark.triangle").font(.headline)
+                Text(error).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Button("重试") { model.load() }
+            }
+            .frame(maxWidth: .infinity)
+            .card(padding: 24)
+        }
         switch model.tab {
         case .progress: progress
         case .credit: ledger(model.credit, unit: "鸡腿", paging: true)
@@ -37,145 +76,201 @@ struct AccountView: View {
         }
     }
 
-    @ViewBuilder private var overlay: some View {
-        if let error = model.error {
-            ContentUnavailableView {
-                Label("加载失败", systemImage: "exclamationmark.triangle")
-            } description: { Text(error) } actions: {
-                Button("重试") { model.load() }
-            }
-            .background(.background)
-        } else if model.isLoading {
-            ProgressView()
-        }
+    private var loadingRow: some View {
+        ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(12)
     }
 
     // MARK: - 进度与等级
 
-    private var progress: some View {
-        Form {
-            Section("等级") {
-                if let coin = app.myProfile?.coin {
-                    let level = LevelProgress(coin: coin)
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text("Lv\(level.level)").font(.system(size: 34, weight: .bold, design: .rounded))
-                            Spacer()
-                            Text("🍗 \(coin)").font(.title3).foregroundStyle(.secondary)
-                        }
-                        ProgressView(value: level.fraction)
-                        if let next = level.nextThreshold, let remaining = level.remaining(coin: coin) {
-                            Text("升到 Lv\(level.level + 1) 需要 \(next) 鸡腿，还差 \(remaining)")
-                                .font(.callout).foregroundStyle(.secondary)
-                        } else {
-                            Text("已到最高等级").font(.callout).foregroundStyle(.secondary)
-                        }
+    @ViewBuilder private var progress: some View {
+        if let coin = app.myProfile?.coin {
+            let level = LevelProgress(coin: coin)
+            let color = LevelBadge.color(level.level)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Lv\(level.level)")
+                        .font(.system(size: 40, weight: .heavy, design: .rounded))
+                        .foregroundStyle(LinearGradient(colors: [color, color.opacity(0.65)], startPoint: .top, endPoint: .bottom))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("当前等级").font(.caption).foregroundStyle(.secondary)
+                        Text(level.remaining(coin: coin).map { "距 Lv\(level.level + 1) 还差 \($0.grouped) 鸡腿" } ?? "已到最高等级")
+                            .font(.callout)
                     }
-                    .padding(.vertical, 4)
-                } else {
-                    Text("还没读到鸡腿数").foregroundStyle(.secondary)
+                    Spacer()
+                    Text(level.nextThreshold.map { "\(coin.grouped) / \($0.grouped)" } ?? coin.grouped)
+                        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                 }
+                LevelBar(fraction: level.fraction, color: color, height: 10)
+                ladder(current: level.level)
             }
-            Section("今日") {
-                if let p = model.progress {
-                    quotaRow("发帖奖励", used: p.postBonus, max: p.maxPostBonus)
-                    quotaRow("评论奖励", used: p.commentBonus, max: p.maxCommentBonus)
-                    quotaRow("免费投喂", used: p.freeLikeUsed, max: p.maxFreeLike)
+            .card(padding: 18)
+        }
+        VStack(alignment: .leading, spacing: 12) {
+            Text("今日").font(.headline)
+            if let p = model.progress {
+                HStack(spacing: 12) {
+                    quota("发帖奖励", icon: "square.and.pencil", color: .blue, used: p.postBonus, max: p.maxPostBonus)
+                    quota("评论奖励", icon: "text.bubble", color: .green, used: p.commentBonus, max: p.maxCommentBonus)
+                    quota("免费投喂", icon: "fork.knife", color: .orange, used: p.freeLikeUsed, max: p.maxFreeLike)
                 }
+            } else if model.isLoading {
+                loadingRow
             }
         }
-        .formStyle(.grouped)
-        .overlay { overlay }
+        .card(padding: 18)
     }
 
-    private func quotaRow(_ title: String, used: Int?, max: Int?) -> some View {
-        LabeledContent(title) {
-            if let used, let max {
-                HStack(spacing: 8) {
-                    ProgressView(value: Double(min(used, max)), total: Double(Swift.max(max, 1))).frame(width: 80)
-                    Text("\(used) / \(max)").monospacedDigit()
+    /// Lv0 ~ Lv6 每级门槛，当前级高亮
+    private func ladder(current: Int) -> some View {
+        HStack(spacing: 4) {
+            ForEach(0...LevelProgress.maxLevel, id: \.self) { lv in
+                let reached = lv <= current
+                VStack(spacing: 3) {
+                    Text("Lv\(lv)").font(.caption.weight(lv == current ? .bold : .regular))
+                        .foregroundStyle(reached ? LevelBadge.color(lv) : Color.secondary)
+                    Text(LevelProgress.threshold(lv).grouped).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
                 }
-            } else {
-                Text(used.map(String.init) ?? "—")
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 6)
+                    .fill(lv == current ? LevelBadge.color(lv).opacity(0.12) : .clear))
             }
         }
+    }
+
+    private func quota(_ title: String, icon: String, color: Color, used: Int?, max: Int?) -> some View {
+        VStack(spacing: 8) {
+            if let used, let max, max > 0 {
+                Gauge(value: Double(min(used, max)), in: 0...Double(max)) {
+                    Image(systemName: icon)
+                } currentValueLabel: {
+                    Text("\(used)").monospacedDigit()
+                }
+                .gaugeStyle(.accessoryCircularCapacity)
+                .tint(color)
+                Text("\(title) \(used)/\(max)").font(.caption).foregroundStyle(.secondary)
+            } else {
+                IconTile(systemName: icon, color: color, size: 40)
+                Text("\(title) \(used.map(String.init) ?? "—")").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(color.opacity(0.06)))
     }
 
     // MARK: - 账簿
 
-    /// 提示层只盖列表；翻页和切换列表留在外面，出错时还能回上一页或换列表
     private func ledger(_ entries: [LedgerEntry], unit: String, paging: Bool) -> some View {
         VStack(spacing: 0) {
-            List {
+            if !entries.isEmpty {
+                let income = entries.filter { $0.delta > 0 }.reduce(0) { $0 + $1.delta }
+                let spent = entries.filter { $0.delta < 0 }.reduce(0) { $0 + $1.delta }
+                HStack(spacing: 16) {
+                    Text(paging ? "本页" : "最近").foregroundStyle(.secondary)
+                    Label("+\(income.grouped)", systemImage: "arrow.down.left").foregroundStyle(.green)
+                    Label("\(spent.grouped)", systemImage: "arrow.up.right").foregroundStyle(.red)
+                    Spacer()
+                }
+                .font(.callout.monospacedDigit())
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                Divider()
+            }
+            LazyVStack(spacing: 0) {
                 ForEach(entries) { e in
-                    HStack(alignment: .firstTextBaseline) {
+                    HStack(spacing: 10) {
+                        IconTile(systemName: e.delta >= 0 ? "plus" : "minus", color: e.delta >= 0 ? .green : .red, size: 26)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(e.reason.isEmpty ? "—" : e.reason).lineLimit(2)
                             if let t = e.createdAt { Text(TimeText.relative(t)).font(.caption).foregroundStyle(.secondary) }
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) {
-                            Text(e.delta > 0 ? "+\(e.delta)" : "\(e.delta)")
-                                .fontWeight(.semibold).monospacedDigit()
+                            Text(e.delta > 0 ? "+\(e.delta.grouped)" : e.delta.grouped)
+                                .font(.body.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(e.delta > 0 ? Color.green : e.delta < 0 ? Color.red : Color.secondary)
-                            if let b = e.balance { Text("余额 \(b)").font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+                            if let b = e.balance {
+                                Text("余额 \(b.grouped)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
                         }
                     }
-                    .padding(.vertical, 2)
-                }
-                if entries.isEmpty, !model.isLoading, model.error == nil {
-                    Text("暂无\(unit)记录").foregroundStyle(.secondary).frame(maxWidth: .infinity)
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .hoverHighlight()
                 }
             }
-            .listStyle(.inset)
-            .overlay { overlay }
+            .padding(.vertical, 4)
+            if model.isLoading {
+                loadingRow
+            } else if entries.isEmpty, model.error == nil {
+                Text("暂无\(unit)记录").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(24)
+            }
             if paging {
                 Divider()
                 HStack {
-                    Button("上一页") { model.setCreditPage(model.creditPage - 1) }
+                    Button { model.setCreditPage(model.creditPage - 1) } label: { Label("上一页", systemImage: "chevron.left") }
                         .disabled(model.creditPage <= 1 || model.isLoading)
                     Spacer()
                     Text("第 \(model.creditPage) 页").foregroundStyle(.secondary)
                     Spacer()
-                    Button("下一页") { model.setCreditPage(model.creditPage + 1) }
-                        .disabled(entries.isEmpty || model.isLoading || model.error != nil)
+                    Button { model.setCreditPage(model.creditPage + 1) } label: {
+                        Label("下一页", systemImage: "chevron.right").labelStyle(TrailingIconLabelStyle())
+                    }
+                    .disabled(entries.isEmpty || model.isLoading || model.error != nil)
                 }
+                .buttonStyle(.borderless)
                 .padding(10)
             }
         }
+        .card(padding: 6)
     }
 
     // MARK: - 关注与粉丝
 
     private var fans: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 12) {
             Picker("", selection: $model.fanList) {
                 ForEach(FanList.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
-            .padding(.vertical, 8)
-            List {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], spacing: 10) {
                 ForEach(model.fans) { m in
                     Button { app.openUser(m.uid) } label: {
                         HStack(spacing: 10) {
-                            Avatar(uid: m.uid, size: 28)
-                            Text(m.name)
-                            if let rank = m.rank { Tag(text: "Lv\(rank)", color: .accentColor) }
-                            Spacer()
-                            if let coin = m.coin { Text("🍗 \(coin)").font(.caption).foregroundStyle(.secondary) }
+                            Avatar(uid: m.uid, size: 36)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(m.name).fontWeight(.medium).lineLimit(1)
+                                    if let rank = m.rank { LevelBadge(level: rank, compact: true) }
+                                }
+                                if let coin = m.coin { Text("🍗 \(coin.grouped)").font(.caption).foregroundStyle(.secondary) }
+                            }
+                            Spacer(minLength: 0)
                         }
                         .contentShape(Rectangle())
+                        .card(padding: 10)
                     }
                     .buttonStyle(.plain)
-                }
-                if model.fans.isEmpty, !model.isLoading, model.error == nil {
-                    Text("暂无").foregroundStyle(.secondary).frame(maxWidth: .infinity)
+                    .hoverHighlight(cornerRadius: 12)
                 }
             }
-            .listStyle(.inset)
-            .overlay { overlay }
+            if model.isLoading {
+                loadingRow
+            } else if model.fans.isEmpty, model.error == nil {
+                Text(model.fanList == .follow ? "还没有关注任何人" : "还没有粉丝")
+                    .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(24).card()
+            }
+        }
+    }
+}
+
+/// 文字在前、图标在后（"下一页 >"）
+private struct TrailingIconLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.title
+            configuration.icon
         }
     }
 }

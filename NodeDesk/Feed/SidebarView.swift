@@ -86,11 +86,15 @@ struct SidebarView: View {
             Button { showAccount.toggle() } label: {
                 HStack(spacing: 10) {
                     Avatar(uid: user.member_id, size: 32)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(user.member_name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                        Text(levelLine).font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(user.member_name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                            if let rank = app.myProfile?.rank { LevelBadge(level: rank, compact: true) }
+                        }
+                        Text(app.myProfile?.coin.map { "🍗 \($0.grouped)" } ?? " ").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2).foregroundStyle(.tertiary)
                 }
                 .padding(8)
                 .contentShape(Rectangle())
@@ -106,11 +110,6 @@ struct SidebarView: View {
             }
             .controlSize(.large)
         }
-    }
-
-    private var levelLine: String {
-        guard let p = app.myProfile else { return " " }
-        return [p.rank.map { "Lv\($0)" }, p.coin.map { "\($0)" }].compactMap { $0 }.joined(separator: " · ")
     }
 
     // MARK: 行
@@ -153,109 +152,6 @@ struct SidebarView: View {
         case "sandbox": Color(white: 0.6)
         default: .gray
         }
-    }
-}
-
-/// 点账户卡片弹出的菜单
-private struct AccountMenu: View {
-    @ObservedObject var app: AppModel
-    let user: CurrentUser
-    let dismiss: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                Avatar(uid: user.member_id, size: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(user.member_name).font(.headline)
-                    if let p = app.myProfile {
-                        HStack(spacing: 10) {
-                            if let coin = p.coin { Text("🍗 \(coin)") }
-                            if let stardust = p.stardust { Text("✦ \(stardust)") }
-                            if let rank = p.rank { Text("Lv\(rank)") }
-                        }
-                        .font(.callout).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .padding(14)
-            CheckInRow(account: app.account, uid: user.member_id)
-                .padding(.horizontal, 14)
-                .padding(.bottom, 12)
-            Divider()
-            VStack(spacing: 0) {
-                item("个人空间", icon: "person") { app.openUser(user.member_id) }
-                item("今日进度与等级", icon: "chart.bar") { app.openAccount(.progress) }
-                item("鸡腿与星辰账簿", icon: "list.bullet.rectangle") { app.openAccount(.credit) }
-                item("关注与粉丝", icon: "person.2") { app.openAccount(.fans) }
-            }
-            .padding(.vertical, 6)
-            Divider()
-            VStack(spacing: 0) {
-                link("在浏览器中打开个人空间", "https://www.nodeseek.com/space/\(user.member_id)")
-                link("账号设置", "https://www.nodeseek.com/setting")
-                link("邀请好友", "https://www.nodeseek.com/invite")
-                link("官方邮箱 seek.li", "https://seek.li/")
-            }
-            .padding(.vertical, 6)
-            Divider()
-            item("退出登录", icon: nil, role: .destructive) { Task { await app.signOut() } }
-                .disabled(app.isSigningOut)
-                .padding(.vertical, 6)
-        }
-        .frame(width: 260)
-    }
-
-    private func link(_ title: String, _ address: String) -> some View {
-        item(title, icon: "arrow.up.right.square") {
-            if let url = URL(string: address) { NSWorkspace.shared.open(url) }
-        }
-    }
-
-    private func item(_ title: String, icon: String?, role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {
-        Button(role: role) {
-            dismiss()
-            action()
-        } label: {
-            HStack(spacing: 10) {
-                if let icon { Image(systemName: icon).frame(width: 18) }
-                Text(title)
-                Spacer()
-            }
-            .foregroundStyle(role == .destructive ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// 账户菜单里的签到：今天签过就显示已签到；点了不关菜单，结果显示在下面
-private struct CheckInRow: View {
-    @ObservedObject var account: AccountModel
-    let uid: Int
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if account.isCheckedInToday(uid: uid) {
-                Label("今日已签到", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
-            } else {
-                HStack(spacing: 8) {
-                    Button("随机签到") { account.checkIn(random: true, uid: uid) }
-                        .buttonStyle(.borderedProminent)
-                        .help("随机获得鸡腿")
-                    Button("固定 +5") { account.checkIn(random: false, uid: uid) }
-                        .help("固定获得 5 个鸡腿")
-                    if account.isCheckingIn { ProgressView().controlSize(.small) }
-                }
-                .disabled(account.isCheckingIn)
-            }
-            if let message = account.checkInMessage {
-                Text(message).font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

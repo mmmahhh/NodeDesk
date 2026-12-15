@@ -34,6 +34,11 @@ struct NodeDeskApp: App {
                 if app.user == nil {
                     Button("登录…") { app.showLogin = true }
                 } else {
+                    Button("我的主页") { if let uid = app.user?.member_id { app.openUser(uid) } }
+                        .keyboardShortcut("p", modifiers: [.command, .shift])
+                    Button("我的账户") { app.openAccount(.progress) }
+                        .keyboardShortcut("a", modifiers: [.command, .shift])
+                    Divider()
                     Button("退出登录") { Task { await app.signOut() } }
                         .disabled(app.isSigningOut)
                 }

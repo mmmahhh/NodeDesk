@@ -8,16 +8,15 @@ struct UserView: View {
     var body: some View {
         Group {
             if let profile = model.profile {
-                List {
-                    Section { header(profile) }
-                    Section {
-                        Picker("", selection: $model.tab) {
-                            ForEach(UserModel.Tab.allCases) { Text($0.rawValue).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        header(profile)
+                        tabBar(profile)
                         rows
                     }
+                    .padding(20)
+                    .frame(maxWidth: 820)
+                    .frame(maxWidth: .infinity)
                 }
             } else if model.isLoading {
                 ProgressView()
@@ -49,73 +48,120 @@ struct UserView: View {
         } message: { Text(model.error ?? "") }
     }
 
+    // MARK: - 头部
+
     private func header(_ p: UserProfile) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 14) {
-                Avatar(uid: p.member_id, size: 56)
+        let color = LevelBadge.color(p.rank ?? 0)
+        return VStack(alignment: .leading, spacing: 0) {
+            // 按等级着色的横幅，头像压在横幅下沿
+            LinearGradient(colors: [color.opacity(0.55), color.opacity(0.15)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                .frame(height: 64)
+            HStack(alignment: .bottom, spacing: 14) {
+                RingAvatar(uid: p.member_id, size: 76)
+                    .offset(y: -30)
+                    .padding(.bottom, -30)
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(p.member_name).font(.title2.bold())
-                        if let rank = p.rank { Tag(text: "Lv\(rank)", color: .accentColor) }
+                    HStack(spacing: 8) {
+                        Text(p.member_name).font(.title2.bold()).textSelection(.enabled)
+                        if let rank = p.rank { LevelBadge(level: rank) }
                         ForEach(p.roles ?? [], id: \.self) { Tag(text: $0.display_text, color: .orange) }
                     }
-                    if let bio = p.bio, !bio.isEmpty { Text(bio).foregroundStyle(.secondary) }
-                    HStack(spacing: 14) {
-                        if let coin = p.coin { Label("鸡腿 \(coin)", systemImage: "fork.knife") }
-                        if let stardust = p.stardust { Label("星辰 \(stardust)", systemImage: "sparkles") }
-                        if let joined = p.created_at.flatMap(TimeText.date) {
-                            Text("加入于 \(joined.formatted(date: .numeric, time: .omitted))")
+                    if let joined = p.created_at.flatMap(TimeText.date) {
+                        Label("加入于 \(joined.formatted(.dateTime.year().month().day().locale(Locale(identifier: "zh_CN"))))",
+                              systemImage: "calendar")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.top, 10)
+                Spacer()
+                if app.user != nil, app.user?.member_id != p.member_id {
+                    HStack(spacing: 8) {
+                        Button("发私信") { app.openConversation(p.member_id) }
+                        if model.isFollowing == true {
+                            Button("已关注") { model.toggleFollow() }
+                                .help("取消关注")
+                        } else {
+                            Button { model.toggleFollow() } label: { Label("关注", systemImage: "plus") }
+                                .buttonStyle(.borderedProminent)
                         }
                     }
-                    .font(.callout).foregroundStyle(.secondary)
-                    HStack(spacing: 14) {
-                        Text("帖子 \(p.nPost ?? 0)")
-                        Text("评论 \(p.nComment ?? 0)")
-                        Text("关注 \(p.follows ?? 0)")
-                        Text("粉丝 \(p.fans ?? 0)")
-                    }
-                    .font(.callout)
-                }
-                Spacer()
-            }
-            if app.user != nil, app.user?.member_id != p.member_id {
-                HStack {
-                    Button(model.isFollowing == true ? "取消关注" : "关注") { model.toggleFollow() }
-                        .disabled(model.isTogglingFollow)
-                    Button("发私信") { app.openConversation(p.member_id) }
+                    .disabled(model.isTogglingFollow)
                 }
             }
+            .padding(.horizontal, 18)
+            if let bio = p.bio, !bio.isEmpty {
+                Text(bio).foregroundStyle(.secondary).textSelection(.enabled)
+                    .padding(.horizontal, 18).padding(.top, 10)
+            }
+            Divider().padding(.top, 14)
+            HStack(spacing: 0) {
+                StatItem(value: (p.coin ?? 0).grouped, label: "鸡腿")
+                StatItem(value: (p.stardust ?? 0).grouped, label: "星辰")
+                StatItem(value: (p.nPost ?? 0).grouped, label: "帖子")
+                StatItem(value: (p.nComment ?? 0).grouped, label: "评论")
+                StatItem(value: (p.follows ?? 0).grouped, label: "关注")
+                StatItem(value: (p.fans ?? 0).grouped, label: "粉丝")
+            }
+            .padding(.vertical, 12)
         }
-        .padding(.vertical, 6)
+        .card(padding: 0)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    @ViewBuilder private var rows: some View {
-        switch model.tab {
-        case .posts:
-            ForEach(model.posts) { post in
-                Button { app.openPost(post.post_id) } label: {
-                    Text(post.title).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onAppear { if post.id == model.posts.last?.id { model.loadMore() } }
-            }
-        case .comments:
-            ForEach(model.comments) { c in
-                Button { app.openPost(c.post_id, floor: c.floor_id) } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(c.text).lineLimit(3)
-                        Text(c.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+    private func tabBar(_ p: UserProfile) -> some View {
+        Picker("", selection: $model.tab) {
+            Text("帖子 \((p.nPost ?? 0).grouped)").tag(UserModel.Tab.posts)
+            Text("评论 \((p.nComment ?? 0).grouped)").tag(UserModel.Tab.comments)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+    }
+
+    // MARK: - 列表
+
+    private var rows: some View {
+        LazyVStack(alignment: .leading, spacing: 2) {
+            switch model.tab {
+            case .posts:
+                ForEach(model.posts) { post in
+                    Button { app.openPost(post.post_id) } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "doc.text").foregroundStyle(.secondary).frame(width: 16)
+                            Text(post.title).lineLimit(2).multilineTextAlignment(.leading)
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 9)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .hoverHighlight()
+                    .onAppear { if post.id == model.posts.last?.id { model.loadMore() } }
                 }
-                .buttonStyle(.plain)
-                .onAppear { if c.id == model.comments.last?.id { model.loadMore() } }
+            case .comments:
+                ForEach(model.comments) { c in
+                    Button { app.openPost(c.post_id, floor: c.floor_id) } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(c.text).lineLimit(3).multilineTextAlignment(.leading)
+                            Label(c.title, systemImage: "arrowshape.turn.up.left")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10).padding(.vertical, 9)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverHighlight()
+                    .onAppear { if c.id == model.comments.last?.id { model.loadMore() } }
+                }
+            }
+            if model.isLoading(model.tab) {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(8)
+            } else if model.tab == .posts ? model.posts.isEmpty : model.comments.isEmpty {
+                Text("暂无\(model.tab.rawValue)").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(20)
             }
         }
-        if model.isLoading(model.tab) {
-            ProgressView().frame(maxWidth: .infinity)
-        } else if model.tab == .posts ? model.posts.isEmpty : model.comments.isEmpty {
-            Text("暂无\(model.tab.rawValue)").foregroundStyle(.secondary).frame(maxWidth: .infinity)
-        }
+        .card(padding: 6)
     }
 }
