@@ -1,0 +1,264 @@
+import AppKit
+import SwiftUI
+import WebKit
+
+enum SidebarItem: Hashable {
+    case channel(String)
+    case inbox
+}
+
+enum DetailItem: Equatable {
+    case none, post, conversation
+}
+
+enum Appearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .system: "跟随系统"
+        case .light: "浅色"
+        case .dark: "深色"
+        }
+    }
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+/// 会话、用户、选中项、未读轮询、外观（Task 8/9，R1/R9）。
+@MainActor
+final class AppModel: ObservableObject {
+    static let pollInterval: Duration = .seconds(90)
+    static let appearanceKey = "appearance"
+    /// 取不到站点配置时的内置版块
+    static let fallbackCategories: [Category] = [
+        ("daily", "日常"), ("tech", "技术"), ("info", "情报"), ("review", "测评"), ("trade", "交易"), ("carpool", "拼车"),
+        ("promotion", "推广"), ("life", "生活"), ("dev", "Dev"), ("photo-share", "贴图"), ("expose", "曝光"), ("sandbox", "沙盒"),
+    ].map { Category(key: $0.0, cn_text: $0.1, adminOnly: nil) }
+
+    let bridge: SiteBridge
+    let client: SiteClient
+    let feed: FeedModel
+    let reader: ReaderModel
+    let inbox: InboxModel
+
+    @Published private(set) var sessionID = 0
+    @Published private(set) var user: CurrentUser?
+    @Published private(set) var categories: [Category] = AppModel.fallbackCategories
+    @Published private(set) var unread = UnreadCounts.zero
+    @Published private(set) var isSigningOut = false
+    @Published private(set) var statusMessage: String?
+    @Published var selection: SidebarItem? = .channel("all") {
+        didSet { selectionChanged(from: oldValue) }
+    }
+    @Published var detail: DetailItem = .none
+    @Published var showLogin = false
+    @Published var appearance: Appearance {
+        didSet {
+            UserDefaults.standard.set(appearance.rawValue, forKey: Self.appearanceKey)
+            NSApp.appearance = appearance.nsAppearance
+        }
+    }
+
+    private var pollTask: Task<Void, Never>?
+    private var started = false
+
+    init() {
+        bridge = SiteBridge()
+        client = SiteClient(transport: bridge)
+        feed = FeedModel(source: client)
+        reader = ReaderModel(source: client)
+        inbox = InboxModel(source: client)
+        appearance = UserDefaults.standard.string(forKey: Self.appearanceKey).flatMap(Appearance.init) ?? .system
+        inbox.onViewedChange = { [weak self] in self?.refreshUnread() }
+    }
+
+    var canWrite: Bool { user != nil && !isSigningOut }
+
+    func categoryName(_ key: String) -> String {
+        switch key {
+        case "all": "全部讨论"
+        case "award": "精品推荐"
+        default: categories.first { $0.key == key }?.cn_text ?? key
+        }
+    }
+
+    // MARK: - 启动
+
+    /// 隐藏网页视图进入视图树之后调用
+    func start() {
+        guard !started else { return }
+        started = true
+        NSApp.appearance = appearance.nsAppearance
+        bridge.start()
+        feed.select(category: "all")
+        Task { await refreshAccount() }
+    }
+
+    /// 读首页配置：当前用户和版块列表
+    func refreshAccount() async {
+        let session = sessionID
+        do {
+            let config = try await client.refreshConfig()
+            guard session == sessionID else { return }
+            apply(config)
+        } catch {
+            guard session == sessionID else { return }
+            let e = SiteError.from(error)
+            if !e.isSilent { statusMessage = e.localizedDescription }
+        }
+    }
+
+    private func apply(_ config: SiteConfig) {
+        statusMessage = nil
+        if let list = config.allCategory?.filter({ $0.adminOnly != true }), !list.isEmpty {
+            categories = list
+        }
+        let wasLoggedIn = user != nil
+        user = config.user
+        if user != nil, !wasLoggedIn { startPolling() }
+    }
+
+    // MARK: - 登录 / 退出
+
+    /// 登录窗口每加载完一页调用：读到用户就算登录成功
+    func loginPageFinished() async {
+        let session = sessionID
+        guard let config = try? await client.refreshConfig(), session == sessionID, config.user != nil else { return }
+        showLogin = false
+        sessionID += 1
+        client.cache.invalidateAll()
+        inbox.reset()
+        apply(config)
+        feed.refresh()
+    }
+
+    func signOut() async {
+        guard !isSigningOut else { return }
+        // 1. 换会话、停轮询、关闭请求入口（R9）
+        sessionID += 1
+        isSigningOut = true
+        stopPolling()
+        bridge.stopAccepting()
+        // 2. 清空账号相关状态
+        inbox.reset()
+        reader.reset()
+        if detail != .none { detail = .none }
+        user = nil
+        unread = .zero
+        client.cache.invalidateAll()
+        // 3. 删除站点数据
+        let store = WKWebsiteDataStore.default()
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let records = await store.dataRecords(ofTypes: types).filter { $0.displayName.contains("nodeseek") }
+        await store.removeData(ofTypes: types, for: records)
+        // 4. 重新开放
+        do {
+            try await bridge.resumeAccepting()
+        } catch {
+            statusMessage = SiteError.from(error).localizedDescription
+        }
+        isSigningOut = false
+        feed.reload()
+        await refreshAccount()
+    }
+
+    // MARK: - 未读轮询
+
+    func appBecameActive() {
+        if user != nil { startPolling() }
+    }
+
+    func appResignedActive() {
+        stopPolling()
+    }
+
+    private func startPolling() {
+        guard !isSigningOut, user != nil else { return }
+        pollTask?.cancel()
+        let session = sessionID
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, session == self.sessionID else { return }
+                if let counts = try? await self.client.unreadCount(), session == self.sessionID {
+                    self.unread = counts
+                }
+                try? await Task.sleep(for: Self.pollInterval)
+            }
+        }
+    }
+
+    private func stopPolling() {
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    func refreshUnread() {
+        let session = sessionID
+        Task {
+            if let counts = try? await client.unreadCount(), session == sessionID { unread = counts }
+        }
+    }
+
+    // MARK: - 导航
+
+    private func selectionChanged(from old: SidebarItem?) {
+        guard selection != old else { return }
+        switch selection {
+        case .channel(let key)?:
+            feed.select(category: key)
+        case .inbox?:
+            inbox.load(inbox.tab)
+        case nil:
+            break
+        }
+    }
+
+    func openPost(_ id: Int, floor: Int? = nil, page: Int? = nil) {
+        if reader.postId == id, let floor, reader.comments.contains(where: { $0.floor == floor }) {
+            reader.scroll(to: floor)
+        } else {
+            reader.open(postId: id, floor: floor, page: page)
+        }
+        if let item = feed.items.first(where: { $0.postId == id }) { feed.markRead(item) }
+        detail = .post
+    }
+
+    func openConversation(_ uid: Int) {
+        inbox.openConversation(with: uid)
+        detail = .conversation
+    }
+
+    func closeDetail() {
+        reader.close()
+        inbox.closeConversation()
+        detail = .none
+    }
+
+    /// 讨论流里的上一篇 / 下一篇
+    func adjacentPost(_ offset: Int) -> FeedItem? {
+        guard let id = reader.postId, let index = feed.items.firstIndex(where: { $0.postId == id }) else {
+            return offset > 0 ? feed.items.first : nil
+        }
+        let target = index + offset
+        return feed.items.indices.contains(target) ? feed.items[target] : nil
+    }
+
+    func step(_ offset: Int) {
+        if let item = adjacentPost(offset) { openPost(item.postId) }
+    }
+
+    func refresh() {
+        switch selection {
+        case .inbox?: inbox.load(inbox.tab)
+        default: feed.refresh()
+        }
+        if detail == .post { reader.refresh() }
+        if detail == .conversation, let uid = inbox.currentPeer { inbox.openConversation(with: uid) }
+    }
+}
