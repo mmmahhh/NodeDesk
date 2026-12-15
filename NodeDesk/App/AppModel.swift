@@ -77,7 +77,7 @@ final class AppModel: ObservableObject {
         didSet {
             UserDefaults.standard.set(notificationsEnabled, forKey: Self.notificationsKey)
             poller.notificationsEnabled = notificationsEnabled
-            if user != nil { poller.setForeground(poller.isForeground) }
+            poller.setForeground(poller.isForeground)
         }
     }
     var notificationsDenied: Bool { notifier.isDenied }
@@ -177,7 +177,7 @@ final class AppModel: ObservableObject {
         // 换账号：旧账号发起、还没完成的点赞 / 投喂 / 收藏、上传、发帖草稿都作废
         reader.resetActions()
         uploads.cancelAll()
-        compose.clear()
+        compose.reset()
         poller.reset()
         if detail == .user { detail = .none }
         users.close()
@@ -198,7 +198,7 @@ final class AppModel: ObservableObject {
         reader.reset()
         users.close()
         uploads.cancelAll()
-        compose.clear()
+        compose.reset()
         if detail != .none { detail = .none }
         user = nil
         unread = .zero
@@ -223,7 +223,6 @@ final class AppModel: ObservableObject {
 
     func appBecameActive() {
         poller.setForeground(true)
-        if user != nil, !poller.isRunning { poller.start() }
     }
 
     func appResignedActive() {
@@ -232,7 +231,7 @@ final class AppModel: ObservableObject {
 
     private func startPolling() {
         guard !isSigningOut, user != nil else { return }
-        poller.start()
+        poller.enable()
     }
 
     private func stopPolling() {
@@ -240,10 +239,7 @@ final class AppModel: ObservableObject {
     }
 
     func refreshUnread() {
-        let session = sessionID
-        Task {
-            if let counts = try? await client.unreadCount(), session == sessionID { poller.record(counts) }
-        }
+        poller.refreshNow()
     }
 
     // MARK: - 导航

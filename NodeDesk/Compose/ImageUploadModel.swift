@@ -9,6 +9,8 @@ final class ImageUploadModel: ObservableObject {
     private let client: NodeImageClient
     private let key: () -> String?
     private var tasks: [String: Task<Void, Never>] = [:]
+    private var batches: [String: Int] = [:]
+    private var batchSerial = 0
 
     init(client: NodeImageClient = NodeImageClient(), key: @escaping () -> String? = { KeychainItem.nodeImageKey.read() }) {
         self.client = client
@@ -24,39 +26,57 @@ final class ImageUploadModel: ObservableObject {
         guard !urls.isEmpty, !isUploading(editor) else { return }
         guard let key = key(), !key.isEmpty else { error = UploadError.noKey.localizedDescription; return }
         error = nil
+        batchSerial += 1
+        let batch = batchSerial
+        batches[editor] = batch
         progress[editor] = (0, urls.count)
         tasks[editor] = Task { [client] in
+            // 只清理自己这一批：取消后新批次可能已经占了同一个编辑器
             defer {
-                self.progress[editor] = nil
-                self.tasks[editor] = nil
+                if self.batches[editor] == batch {
+                    self.progress[editor] = nil
+                    self.tasks[editor] = nil
+                    self.batches[editor] = nil
+                }
             }
-            let files: [UploadFile]
+            let results: [Result<UploadFile, UploadError>]
             do {
-                files = try await UploadFile.read(urls)
+                results = try await UploadFile.read(urls)
             } catch {
-                if isStillValid() { self.error = error.localizedDescription }
+                if self.isCurrent(batch, editor), isStillValid() { self.error = error.localizedDescription }
                 return
             }
-            self.progress[editor] = (0, files.count)
-            for (i, file) in files.enumerated() {
-                if Task.isCancelled { return }
-                do {
-                    let url = try await client.upload(file, key: key)
-                    guard !Task.isCancelled, isStillValid() else { return }
-                    insert("![](\(url.absoluteString))")
-                } catch {
-                    guard !Task.isCancelled, isStillValid() else { return }
-                    self.error = error.localizedDescription
+            var failures: [String] = []
+            for (i, result) in results.enumerated() {
+                guard self.isCurrent(batch, editor) else { return }
+                switch result {
+                case .failure(let e):
+                    failures.append(e.localizedDescription)
+                case .success(let file):
+                    do {
+                        let url = try await client.upload(file, key: key)
+                        guard self.isCurrent(batch, editor), isStillValid() else { return }
+                        insert("![](\(url.absoluteString))")
+                    } catch {
+                        guard self.isCurrent(batch, editor), isStillValid() else { return }
+                        failures.append("\(file.name)：\(error.localizedDescription)")
+                    }
                 }
-                self.progress[editor] = (i + 1, files.count)
+                self.progress[editor] = (i + 1, results.count)
             }
+            if !failures.isEmpty, isStillValid() { self.error = failures.joined(separator: "；") }
         }
+    }
+
+    private func isCurrent(_ batch: Int, _ editor: String) -> Bool {
+        !Task.isCancelled && batches[editor] == batch
     }
 
     /// 退出登录：取消所有上传
     func cancelAll() {
         tasks.values.forEach { $0.cancel() }
         tasks = [:]
+        batches = [:]
         progress = [:]
         error = nil
     }

@@ -23,6 +23,7 @@ final class ComposeModel: ObservableObject {
     @Published var paidConfirm: Snapshot?
     /// 草稿清空时变化；图片上传写回前核对
     private(set) var draftSerial = 0
+    private var sendTask: Task<Void, Never>?
 
     struct Snapshot: Equatable, Identifiable {
         let session: Int
@@ -76,13 +77,23 @@ final class ComposeModel: ObservableObject {
         draftSerial += 1
     }
 
+    /// 退出登录 / 换账号：取消还没发出的发帖，再清草稿
+    func reset() {
+        sendTask?.cancel()
+        sendTask = nil
+        isSending = false
+        clear()
+    }
+
     private func send(_ snap: Snapshot, onPosted: @escaping @MainActor (Int?) -> Void) {
         // 确认之后会话变了（退出 / 换账号）：不发
         guard snap.session == session(), !isSending else { return }
         isSending = true
         error = nil
-        Task {
-            defer { isSending = false }
+        sendTask = Task {
+            defer { if !Task.isCancelled { isSending = false } }
+            // 任务真正开始时再核对一次（之后 SiteBridge 发出前还会检查任务是否已取消）
+            guard !Task.isCancelled, snap.session == session() else { return }
             do {
                 let id = try await source.newDiscussion(title: snap.title, category: snap.category, content: snap.content)
                 guard snap.session == session() else { return }

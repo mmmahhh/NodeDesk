@@ -2,16 +2,28 @@ import Foundation
 import Testing
 @testable import NodeDesk
 
-/// 离线桩：记录请求，按 handler 返回；3xx 走真正的跳转回调，验证客户端拒绝跳转
+/// 离线桩：记录请求，按 handler 返回；3xx 走真正的跳转回调，验证客户端拒绝跳转。
+/// URLProtocol 回调在别的线程，共享状态用锁保护；用到它的套件都放在 UploadStubTests 下串行执行。
 final class StubProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var requests: [URLRequest] = []
-    nonisolated(unsafe) static var handler: (URLRequest) -> (Int, [String: String], Data) = { _ in (200, [:], Data()) }
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var _requests: [URLRequest] = []
+    nonisolated(unsafe) private static var _handler: @Sendable (URLRequest) -> (Int, [String: String], Data) = { _ in (200, [:], Data()) }
+
+    static var requests: [URLRequest] {
+        get { lock.withLock { _requests } }
+        set { lock.withLock { _requests = newValue } }
+    }
+
+    static var handler: @Sendable (URLRequest) -> (Int, [String: String], Data) {
+        get { lock.withLock { _handler } }
+        set { lock.withLock { _handler = newValue } }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        Self.requests.append(request)
+        Self.lock.withLock { Self._requests.append(request) }
         let (status, headers, body) = Self.handler(request)
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         if (300..<400).contains(status), let location = headers["Location"], let url = URL(string: location) {
@@ -33,7 +45,10 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
 
 private let png = UploadFile(name: "a.png", mime: "image/png", data: Data([0x89, 0x50, 0x4E, 0x47]))
 
-@Suite(.serialized) struct NodeImageClientTests {
+/// 共享 StubProtocol 的套件都在这里，整体串行
+@Suite(.serialized) struct UploadStubTests {
+
+@Suite struct NodeImageClientTests {
     init() { StubProtocol.requests = [] }
 
     @Test func uploadSendsKeyAndParsesLink() async throws {
@@ -77,7 +92,7 @@ private let png = UploadFile(name: "a.png", mime: "image/png", data: Data([0x89,
 }
 
 @MainActor
-@Suite(.serialized) struct ImageUploadModelTests {
+@Suite struct ImageUploadModelTests {
     init() {
         StubProtocol.requests = []
         StubProtocol.handler = { _ in (200, [:], Data(#"{"url":"https://cdn.nodeimage.com/x.png"}"#.utf8)) }
@@ -136,6 +151,40 @@ private let png = UploadFile(name: "a.png", mime: "image/png", data: Data([0x89,
         #expect(model.error?.contains("不是支持的图片格式") == true)
         #expect(StubProtocol.requests.isEmpty)   // 超限的都没发出
     }
+
+    @Test func badFileDoesNotStopGoodOnes() async throws {
+        let model = ImageUploadModel(client: StubProtocol.client(), key: { "k" })
+        var inserted: [String] = []
+        let files = [try tempImage("a.png"), try tempImage("big.png", bytes: NodeImageClient.maxBytes + 1), try tempImage("b.gif")]
+        model.upload(files, editor: "e", isStillValid: { true }, insert: { inserted.append($0) })
+        await yieldUntil { !model.isUploading("e") }
+        #expect(inserted.count == 2)
+        #expect(model.error?.contains("big.png") == true)
+        #expect(StubProtocol.requests.count == 2)
+    }
+
+    @Test func cancelledBatchDoesNotClobberNewBatch() async throws {
+        let model = ImageUploadModel(client: StubProtocol.client(), key: { "k" })
+        var oldInserted = 0, newInserted = 0
+        model.upload([try tempImage()], editor: "e", isStillValid: { true }, insert: { _ in oldInserted += 1 })
+        model.cancelAll()
+        model.upload([try tempImage(), try tempImage()], editor: "e", isStillValid: { true }, insert: { _ in newInserted += 1 })
+        #expect(model.isUploading("e"))
+        for _ in 0..<5 { await Task.yield() }               // 旧批次的收尾先跑
+        #expect(model.isUploading("e"))
+        await yieldUntil { !model.isUploading("e") }
+        #expect(oldInserted == 0)
+        #expect(newInserted == 2)
+    }
+
+    @Test func specialFilesAreRejected() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nodedesk-dir-\(UUID().uuidString).png")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        guard case .failure(.unreadable) = UploadFile.readOne(dir) else { Issue.record("目录不该被当成图片"); return }
+    }
+}
+
 }
 
 @Suite struct KeychainTests {
@@ -158,6 +207,8 @@ final class FakeNewPostSource: NewPostSource {
     var posts: [(String, String, String)] = []
     func newDiscussion(title: String, category: String, content: String) async throws -> Int? {
         if let gate { try await gate.wait() }
+        // 同 SiteBridge：等待就绪后、发出前检查取消
+        try Task.checkCancellation()
         posts.append((title, category, content))
         return 99
     }
@@ -194,6 +245,33 @@ final class FakeNewPostSource: NewPostSource {
         model.confirmPaid { _ in }
         for _ in 0..<10 { await Task.yield() }
         #expect(src.posts.isEmpty)
+    }
+
+    @Test func sessionChangeBeforeTaskRunsSendsNothing() async {
+        let src = FakeNewPostSource()
+        let model = ComposeModel(source: src)
+        final class Session { var id = 1 }
+        let session = Session()
+        model.sessionProvider = { session.id }
+        model.title = "t"; model.content = "c"
+        model.submit { _ in }
+        session.id = 2                            // 任务还没开始跑就换了账号
+        for _ in 0..<10 { await Task.yield() }
+        #expect(src.posts.isEmpty)
+    }
+
+    @Test func resetCancelsQueuedPost() async {
+        let src = FakeNewPostSource()
+        src.gate = Gate()
+        let model = ComposeModel(source: src)
+        model.title = "t"; model.content = "c"
+        model.submit { _ in }
+        await yieldUntil { src.gate!.waiting == 1 }
+        model.reset()                             // 退出登录
+        #expect(!model.isSending && model.title.isEmpty)
+        src.gate!.openNext()
+        for _ in 0..<10 { await Task.yield() }
+        #expect(src.posts.isEmpty)                // 取消后不再发
     }
 
     @Test func editsDuringSendAreKept() async {
@@ -271,7 +349,7 @@ final class FakeNewPostSource: NewPostSource {
     @Test func singleTaskAcrossQuickSwitches() async {
         let h = Harness()
         let p = make(h)
-        p.start()
+        p.enable()
         await yieldUntil { h.sleepers.count == 1 }
         p.setForeground(false)
         p.setForeground(true)
@@ -286,11 +364,49 @@ final class FakeNewPostSource: NewPostSource {
         #expect(p.isRunning)
     }
 
+    @Test func notStartedWhenLoggedOut() {
+        let h = Harness()
+        let p = make(h)
+        p.setForeground(false)
+        p.setForeground(true)                   // 未登录时激活 App
+        #expect(!p.isRunning)
+        p.enable()
+        #expect(p.isRunning)
+        p.reset()                               // 退出登录
+        p.setForeground(true)
+        #expect(!p.isRunning)
+    }
+
+    @Test func olderSampleReturningLateIsIgnored() async {
+        let h = Harness()
+        var pending: [CheckedContinuation<UnreadCounts, Error>] = []
+        let p = UnreadPoller(fetch: { try await withCheckedThrowingContinuation { pending.append($0) } },
+                             onCounts: { _ in }, deliver: { h.notices.append($0) },
+                             sleep: { _ in try await withCheckedThrowingContinuation { h.sleepers.append($0) } })
+        p.enable()                              // 轮询发出第 1 次
+        await yieldUntil { pending.count == 1 }
+        pending.removeFirst().resume(returning: c(0))
+        await yieldUntil { h.sleepers.count == 1 }
+        p.refreshNow()                          // 第 2 次（旧）
+        p.refreshNow()                          // 第 3 次（新）
+        await yieldUntil { pending.count == 2 }
+        p.setForeground(false)
+        await yieldUntil { pending.count == 3 } // 转后台重启轮询又发了一次；旧序号的两次作废
+        pending[1].resume(returning: c(0))      // 新的先回来：作废（序号已变）
+        pending[0].resume(returning: c(4))      // 旧的晚回来：作废
+        for _ in 0..<20 { await Task.yield() }
+        #expect(h.notices.isEmpty)
+        #expect(p.baseline == c(0))
+        pending[2].resume(returning: c(1))      // 当前轮询的结果：+1，后台发通知
+        await yieldUntil { !h.notices.isEmpty }
+        #expect(h.notices.first?.body == "1 条新回复")
+    }
+
     @Test func backgroundWithNotificationsOffStops() {
         let h = Harness()
         let p = make(h)
         p.notificationsEnabled = false
-        p.start()
+        p.enable()
         p.setForeground(false)
         #expect(!p.isRunning)
     }

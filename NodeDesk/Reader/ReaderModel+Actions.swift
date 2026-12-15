@@ -7,7 +7,8 @@ struct VoteKey: Hashable, Sendable {
 
 /// 写成功后的计数（站点没返回就沿用页面计数 + 1）和写序号
 struct VoteMark: Equatable, Sendable {
-    let count: Int?
+    /// 站点返回的计数；没返回就是写成功时页面计数 + 1
+    let count: Int
     let seq: Int
 }
 
@@ -51,11 +52,11 @@ extension ReaderModel {
         var c = c
         if let mark = voteOverlay[VoteKey(commentId: c.commentId, kind: .upvote)] {
             c.upvoted = true
-            c.upvotes = mark.count ?? max(c.upvotes, 1)
+            c.upvotes = mark.count
         }
         if let mark = voteOverlay[VoteKey(commentId: c.commentId, kind: .like)] {
             c.liked = true
-            c.likes = mark.count ?? max(c.likes, 1)
+            c.likes = mark.count
         }
         return c
     }
@@ -132,7 +133,8 @@ extension ReaderModel {
         let ids = Set(page.comments.map(\.commentId))
         let covered = voteOverlay.filter { ids.contains($0.key.commentId) && $0.value.seq <= readSeq }
         if !covered.isEmpty { voteOverlay = voteOverlay.filter { covered[$0.key] == nil } }
-        if let mark = collectOverlay, mark.seq <= readSeq { collectOverlay = nil }
+        // 收藏状态是帖子级的，每一页的读取都会带一份：不同页的旧结果可能晚到，
+        // 所以收藏覆盖层不按读取撤销，一直保留到换帖 / 关闭。
     }
 
     private func intent(_ kind: VoteKind, floor: Int) -> VoteIntent? {
@@ -162,8 +164,10 @@ extension ReaderModel {
             do {
                 let current = try await self.source.vote(intent.kind, commentId: intent.commentId, postId: intent.postId)
                 guard self.isValid(intent) else { return }
+                let page = self.loadedPages.values.lazy.flatMap { $0 }.first { $0.commentId == intent.commentId }
+                let fallback = ((intent.kind == .upvote ? page?.upvotes : page?.likes) ?? 0) + 1
                 self.writeSeq += 1
-                self.voteOverlay[key] = VoteMark(count: current, seq: self.writeSeq)
+                self.voteOverlay[key] = VoteMark(count: current ?? fallback, seq: self.writeSeq)
             } catch {
                 guard self.isValid(intent) else { return }
                 self.report(error)

@@ -32,23 +32,28 @@ struct UploadFile: Sendable, Equatable {
 
     static let types = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"]
 
-    /// 在后台读文件；读取期间持有沙盒授权，读完立即释放。超限、格式不对直接报错不读。
-    static func read(_ urls: [URL]) async throws -> [UploadFile] {
+    /// 在后台逐个读文件；读取期间持有沙盒授权，读完立即释放。每个文件单独成败，坏的不影响好的。
+    static func read(_ urls: [URL]) async throws -> [Result<UploadFile, UploadError>] {
         guard urls.count <= NodeImageClient.maxFiles else { throw UploadError.tooMany }
-        return try await Task.detached(priority: .userInitiated) {
-            try urls.map { url in
-                let name = url.lastPathComponent
-                guard let mime = types[url.pathExtension.lowercased()] else { throw UploadError.unsupported(name) }
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                guard size <= NodeImageClient.maxBytes else { throw UploadError.tooLarge(name) }
-                guard let data = try? Data(contentsOf: url), data.count <= NodeImageClient.maxBytes else {
-                    throw UploadError.unreadable(name)
-                }
-                return UploadFile(name: name, mime: mime, data: data)
-            }
-        }.value
+        return await Task.detached(priority: .userInitiated) { urls.map(readOne) }.value
+    }
+
+    static func readOne(_ url: URL) -> Result<UploadFile, UploadError> {
+        let name = url.lastPathComponent
+        guard let mime = types[url.pathExtension.lowercased()] else { return .failure(.unsupported(name)) }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        // 只接受普通文件；拿不到大小也拒绝
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, let size = values.fileSize else { return .failure(.unreadable(name)) }
+        guard size <= NodeImageClient.maxBytes else { return .failure(.tooLarge(name)) }
+        // 实际读取量也封顶：检查之后文件变大了也最多读 maxBytes + 1 字节
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return .failure(.unreadable(name)) }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: NodeImageClient.maxBytes + 1) else { return .failure(.unreadable(name)) }
+        guard data.count <= NodeImageClient.maxBytes else { return .failure(.tooLarge(name)) }
+        guard !data.isEmpty else { return .failure(.unreadable(name)) }
+        return .success(UploadFile(name: name, mime: mime, data: data))
     }
 }
 

@@ -501,6 +501,43 @@ func floors(page: Int, perPage: Int = 10, upTo last: Int = .max) -> [Comment] {
         #expect(model.pendingVotes.isEmpty)
     }
 
+    @Test func missingCountFallsBackToPagePlusOne() async {
+        let src = FakePostSource()
+        src.voteResult = nil
+        let model = ReaderModel(source: src)
+        model.open(postId: 5)
+        await yieldUntil { src.waiting == 1 }
+        var list = floors(page: 1, upTo: 2)
+        list[1].upvotes = 5
+        src.complete(postPage(5, page: 1, pageCount: 1, comments: list))
+        await yieldUntil { model.phase == .ready }
+        model.upvote(floor: 1)
+        await yieldUntil { !model.voteOverlay.isEmpty }
+        #expect(model.comments.first { $0.floor == 1 }!.upvotes == 6)
+    }
+
+    @Test func staleReadOfOtherPageCannotUndoCollect() async {
+        let src = FakePostSource()
+        let model = ReaderModel(source: src)
+        model.open(postId: 5)
+        await yieldUntil { src.waiting == 1 }
+        src.complete(postPage(5, page: 1, pageCount: 3, comments: floors(page: 1)))
+        await yieldUntil { model.phase == .ready }
+        model.jumpToLastPage()                                 // 末页读取在收藏之前发出
+        await yieldUntil { src.waiting == 1 }
+        model.toggleCollected()
+        await yieldUntil { model.isCollected }
+        model.loadNextPage()                                   // 收藏之后发出的第 2 页先回来
+        await yieldUntil { src.waiting == 2 }
+        var fresh = postPage(5, page: 2, pageCount: 3, comments: floors(page: 2))
+        fresh.collected = true; fresh.collectionCount = 1
+        src.complete(fresh, at: 1)
+        await yieldUntil { model.loadedPages[2] != nil }
+        src.complete(postPage(5, page: 3, pageCount: 3, comments: floors(page: 3, upTo: 25)), at: 0)   // 旧的末页晚到
+        await yieldUntil { model.loadedPages[3] != nil }
+        #expect(model.isCollected && model.collectionCount == 1)
+    }
+
     @Test func collectToggleUsesOverlayAndSequence() async {
         let src = FakePostSource()
         let model = await ready(src)
