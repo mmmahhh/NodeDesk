@@ -75,6 +75,11 @@ struct SidebarView: View {
                     ForEach(Appearance.allCases) { Text($0.title).tag($0) }
                 }
                 Divider()
+                if let user = app.user {
+                    Button("我的主页") { app.openUser(user.member_id) }
+                }
+                SettingsLink { Text("设置…") }
+                Divider()
                 if app.user == nil {
                     Button("登录…") { app.showLogin = true }
                 } else {

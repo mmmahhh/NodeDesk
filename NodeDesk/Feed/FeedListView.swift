@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct FeedListView: View {
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var app: AppModel
     @ObservedObject var feed: FeedModel
     @ObservedObject var reader: ReaderModel
@@ -49,6 +50,8 @@ struct FeedListView: View {
         .navigationSubtitle(feed.items.isEmpty ? "" : "\(feed.items.count) 条")
         .toolbar {
             ToolbarItemGroup {
+                Button { openWindow(id: "compose") } label: { Label("发新帖", systemImage: "square.and.pencil") }
+                    .help("发新帖（⌘N）")
                 Button { feed.refresh() } label: { Label("刷新", systemImage: "arrow.clockwise") }
                     .disabled(feed.phase == .loading)
             }
