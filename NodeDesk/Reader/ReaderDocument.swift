@@ -25,6 +25,9 @@ struct ReaderFloor: Sendable, Equatable {
     var liked = false
     var upvotePending = false
     var likePending = false
-    /// 屏蔽的评论不显示赞和鸡腿
+    /// 屏蔽的评论不显示赞和鸡腿，也不显示徽标和管理记录
     var canVote = true
+    /// 用户名后的等级和注册天数（还没取到就是 nil）
+    var rank: Int?
+    var joinDays: Int?
 }

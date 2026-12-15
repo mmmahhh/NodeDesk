@@ -157,15 +157,17 @@ struct CommunityView: View {
     }
 }
 
-private struct RulingCard: View {
+struct RulingCard: View {
     let app: AppModel
     let record: RulingRecord
+    /// 在弹窗里用：跳转前先关掉弹窗
+    var onNavigate: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Avatar(uid: record.targetUid, size: 22)
-                Button(record.targetName) { app.openUser(record.targetUid) }
+                Button(record.targetName) { onNavigate(); app.openUser(record.targetUid) }
                     .buttonStyle(.plain).fontWeight(.semibold)
                     .disabled(record.targetUid <= 0)
                 Spacer()
@@ -174,7 +176,7 @@ private struct RulingCard: View {
             FlowPills(actions: Ruling.actions(record.request, categoryName: app.categoryName))
             HStack(spacing: 6) {
                 Text("处理人：").foregroundStyle(.secondary)
-                Button(record.adminName) { app.openUser(record.adminUid) }
+                Button(record.adminName) { onNavigate(); app.openUser(record.adminUid) }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                     .disabled(record.adminUid <= 0)
                 if let time = record.createdAt {
@@ -183,6 +185,7 @@ private struct RulingCard: View {
                 Spacer()
                 if record.postId > 0 {
                     Button(record.floor > 0 ? "查看 #\(record.floor) 楼" : "查看帖子") {
+                        onNavigate()
                         app.openPost(record.postId, floor: record.floor > 0 ? record.floor : nil)
                     }
                     .buttonStyle(.link)

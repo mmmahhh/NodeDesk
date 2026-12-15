@@ -9,6 +9,7 @@ protocol PostSource: AnyObject {
     func setCollected(_ collected: Bool, postId: Int) async throws -> Bool
     func pollInfo(id: Int) async throws -> PollInfo
     func votePoll(itemIds: [Int]) async throws
+    func userBadge(uid: Int) async throws -> UserBadge
 }
 
 extension SiteClient: PostSource {}
@@ -83,6 +84,22 @@ final class ReaderModel: ObservableObject {
     @Published var pollChecking: Set<Int> = []
     /// 提交后结果不明的投票：换帖再回来也记着（重读可能比站点落库早），只在换号 / 退出时清
     @Published var pollUnknown: Set<Int> = []
+
+    // MARK: 楼层徽标（ReaderModel+Badges.swift）
+
+    @Published var userBadges: [Int: UserBadge] = [:]
+    /// 已请求过（含失败）的用户；失败的在 badgeFailed，刷新时重试
+    var badgeTried: Set<Int> = []
+    var badgeFailed: Set<Int> = []
+    /// 在途批次：key → (任务, 还没取到的 uid)；换帖时同步放回这些 uid
+    var badgeBatches: [Int: (task: Task<Void, Never>, uids: [Int])] = [:]
+    var badgeBatchSerial = 0
+    /// 最后一个批次（含已取消的）：新批次等它结束，保证同一时刻只有 1 个资料请求
+    var badgeTail: Task<Void, Never>?
+    /// 限流 / 验证后暂停到这个时间（刷新时清掉）
+    var badgePausedUntil: Date?
+    /// 退出 / 换号时加一，晚到的结果作废
+    var badgeEpoch = 0
     var pollVoteTask: Task<Void, Never>?
 
     init(source: PostSource) {
@@ -177,6 +194,7 @@ final class ReaderModel: ObservableObject {
     func reset() {
         close()
         pollUnknown = []
+        clearBadges()
         drafts = [:]
         draftGeneration += 1
     }
@@ -204,6 +222,7 @@ final class ReaderModel: ObservableObject {
         let pages = Set(loadedPages.keys).union(loadingPages).sorted()
         let token = newGeneration()
         reloadPolls()
+        retryFailedBadges()
         spawn {
             for page in pages.isEmpty ? [1] : pages {
                 await self.loadPage(page, force: true, token: token)
@@ -299,6 +318,7 @@ final class ReaderModel: ObservableObject {
             loadedPages[result.page >= 1 ? result.page : page] = result.comments
             phase = .ready
             loadPolls(in: result.comments)
+            loadBadges(in: result.comments)
         } catch {
             guard token == loadToken, pageVersion[page] == version else { return }
             let e = SiteError.from(error)
@@ -322,6 +342,7 @@ extension ReaderModel {
     func document() -> ReaderDocument? {
         guard let info else { return nil }
         let pageOf = Dictionary(loadedPages.flatMap { page, list in list.map { ($0.commentId, page) } }, uniquingKeysWith: min)
+        let now = Date()
         let floors = comments.map { c in
             ReaderFloor(floor: c.floor, page: pageOf[c.commentId] ?? 1, uid: c.poster.uid, name: c.poster.name,
                         avatarPath: c.poster.avatar, isOp: c.poster.uid == info.op.uid, timeText: TimeText.relative(iso: c.createdISO, fallback: c.createdText),
@@ -330,7 +351,9 @@ extension ReaderModel {
                         upvotePending: pendingVotes.contains(VoteKey(commentId: c.commentId, kind: .upvote)),
                         likePending: pendingVotes.contains(VoteKey(commentId: c.commentId, kind: .like))
                             || likeConfirm?.intent.commentId == c.commentId,
-                        canVote: !c.blocked)
+                        canVote: !c.blocked,
+                        rank: userBadges[c.poster.uid]?.rank,
+                        joinDays: userBadges[c.poster.uid]?.joinDays(now: now))
         }
         return ReaderDocument(postId: info.postId, title: info.title, categoryName: info.categoryWord ?? info.category ?? "",
                               opUid: info.op.uid, floors: floors)

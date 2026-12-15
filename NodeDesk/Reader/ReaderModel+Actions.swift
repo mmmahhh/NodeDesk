@@ -136,6 +136,7 @@ extension ReaderModel {
         pollVoting = nil
         pollVoteMessage = [:]
         pollChecking = []
+        cancelBadgeLoads()
     }
 
     /// 读取在写成功之后才发出（readSeq ≥ 条目序号）→ 读取结果已包含这次写，覆盖层可以撤掉

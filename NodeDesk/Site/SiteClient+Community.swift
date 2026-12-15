@@ -64,22 +64,37 @@ extension SiteClient {
         return "/api/account/find/\(encoded)"
     }
 
-    static func parseRulings(_ o: [String: Any]) -> RulingPage {
-        let rows = (o["data"] as? [Any]) ?? []
-        let records: [RulingRecord] = rows.compactMap { row in
-            guard let r = row as? [String: Any], let id = looseInt(r["id"]) else { return nil }
-            let targetUid = looseInt(r["target_member_id"]) ?? 0, adminUid = looseInt(r["admin_member_id"]) ?? 0
-            return RulingRecord(
-                id: id,
-                targetUid: targetUid,
-                targetName: looseString(r["target_member_name"]) ?? "UID \(targetUid)",
-                adminUid: adminUid,
-                adminName: looseString(r["admin_member_name"]) ?? "UID \(adminUid)",
-                postId: looseInt(r["post_id"]) ?? 0,
-                floor: looseInt(r["floor_index"]) ?? 0,
-                request: requestText(r["request"]),
-                createdAt: looseString(r["created_at"]))
+    static let rulingNameLimit = 64
+    static let rulingMaxFloor = 100_000
+
+    /// 官方和第三方索引共用：当不可信输入，截断名字、按 id 去重；编号不在 1…Int32.max 当 0（界面不给跳转）。
+    /// request 原样保留（是 JSON，截断就解析不了），显示时由 Ruling.actions 截断每个标签
+    static func parseRulingRecords(_ rows: [Any]) -> [RulingRecord] {
+        var seen = Set<Int>()
+        func id(_ value: Any?) -> Int { looseInt(value).flatMap { (1...Int(Int32.max)).contains($0) ? $0 : nil } ?? 0 }
+        func name(_ value: Any?, uid: Int) -> String {
+            looseString(value).map { String($0.prefix(rulingNameLimit)) }.flatMap { $0.isEmpty ? nil : $0 } ?? "UID \(uid)"
         }
+        return rows.compactMap { row in
+            guard let r = row as? [String: Any] else { return nil }
+            let recordId = id(r["id"])
+            guard recordId > 0, seen.insert(recordId).inserted else { return nil }
+            let targetUid = id(r["target_member_id"]), adminUid = id(r["admin_member_id"])
+            return RulingRecord(
+                id: recordId,
+                targetUid: targetUid,
+                targetName: name(r["target_member_name"], uid: targetUid),
+                adminUid: adminUid,
+                adminName: name(r["admin_member_name"], uid: adminUid),
+                postId: id(r["post_id"]),
+                floor: looseInt(r["floor_index"]).flatMap { (0...rulingMaxFloor).contains($0) ? $0 : nil } ?? 0,
+                request: requestText(r["request"]),
+                createdAt: looseString(r["created_at"]).map { String($0.prefix(40)) })
+        }
+    }
+
+    static func parseRulings(_ o: [String: Any]) -> RulingPage {
+        let records = parseRulingRecords((o["data"] as? [Any]) ?? [])
         // 先夹住再算，站点给个超大 total 也不会溢出
         let total = min(max(0, looseInt(o["total"]) ?? records.count), rulingMaxPages * rulingPageSize)
         let pages = max(1, (total + rulingPageSize - 1) / rulingPageSize)
@@ -98,7 +113,13 @@ extension SiteClient {
 /// 把管理记录的 request 翻成一组标签（照脚本的 Wl）
 @MainActor
 enum Ruling {
+    static let labelLimit = 200
+
     static func actions(_ request: String, categoryName: (String) -> String) -> [String] {
+        parse(request, categoryName: categoryName).map { $0.count > labelLimit ? String($0.prefix(labelLimit)) + "…" : $0 }
+    }
+
+    private static func parse(_ request: String, categoryName: (String) -> String) -> [String] {
         guard let o = (try? JSONSerialization.jsonObject(with: Data(request.utf8))) as? [String: Any] else {
             return request.isEmpty ? [] : [request]
         }

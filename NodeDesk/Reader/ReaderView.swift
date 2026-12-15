@@ -9,6 +9,7 @@ struct ReaderView: View {
     @State private var votingPoll: PollSheetItem?
 
     struct PollSheetItem: Identifiable { let id: Int; let serial: Int }
+    @State private var rulingUser: RulingLookupModel?
 
     var body: some View {
         Group {
@@ -37,6 +38,9 @@ struct ReaderView: View {
             Button("取消", role: .cancel) { reader.cancelLike() }
         } message: { confirm in
             Text(confirm.message)
+        }
+        .sheet(item: $rulingUser) { model in
+            RulingLookupSheet(app: app, model: model) { rulingUser = nil }
         }
         .sheet(item: $votingPoll) { item in
             PollVoteSheet(reader: reader, id: item.id, serial: item.serial) { votingPoll = nil }
@@ -171,6 +175,11 @@ struct ReaderView: View {
             guard let f = doc.floors.first(where: { $0.floor == floor }),
                   let url = URL(string: "https://www.nodeseek.com/post-\(doc.postId)-\(f.page)#\(floor)") else { return }
             NSWorkspace.shared.open(url)
+        case .ruling(let floor):
+            guard let f = doc.floors.first(where: { $0.floor == floor }), f.uid > 0 else { return }
+            let model = RulingLookupModel(uid: f.uid, name: f.name, service: app.rulingIndex)
+            rulingUser = model
+            model.load()
         case .pollVote(_, let id):
             guard app.user != nil else { app.showLogin = true; return }
             guard reader.canVote(id) != nil else { return }

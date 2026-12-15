@@ -69,14 +69,15 @@ enum ReaderHTML {
         for f in floors {
             let html = pollCards(in: f.html, floor: f.floor, polls: options.polls)
             let body = options.foldLongCode ? foldLongCode(html) : html
-            let content = f.floor != 0 && options.isBlocked(f.name)
+            let isUserBlocked = f.floor != 0 && options.isBlocked(f.name)
+            let content = isUserBlocked
                 ? "<details class=\"blocked\"><summary>已屏蔽 \(escape(f.name)) 的回复（点开查看）</summary>\(body)</details>"
                 : body
             out += """
             <section id="f\(f.floor)" class="floor\(f.floor == 0 ? " main" : "")">
             <div class="meta">
             <a class="user" href="nodedesk://user?floor=\(f.floor)"><img class="avatar" src="\(escape(f.avatarPath))" alt="">
-            <span class="name">\(escape(f.name))</span></a>\(f.isOp ? "<span class=\"op-badge\">楼主</span>" : "")
+            <span class="name">\(escape(f.name))</span></a>\(f.isOp ? "<span class=\"op-badge\">楼主</span>" : "")\(f.canVote && !isUserBlocked ? userTools(f) : "")
             <time>\(escape(f.timeText))</time>
             <span class="floor-no">#\(f.floor)</span>
             </div>
@@ -88,6 +89,14 @@ enum ReaderHTML {
         }
         out += "</body>\n</html>\n"
         return out
+    }
+
+    /// 等级 · 注册天数徽标（取到才显示）和「管理记录」按钮；数字都是 Int，无注入面
+    static func userTools(_ f: ReaderFloor) -> String {
+        let parts = [f.rank.map { "<span class=\"lv\">Lv\($0)</span>" }, f.joinDays.map { "<span class=\"days\">\($0)天</span>" }]
+            .compactMap { $0 }
+        let badge = parts.isEmpty ? "" : "<span class=\"lv-badge\">\(parts.joined())</span>"
+        return badge + "<a class=\"ruling-link\" href=\"nodedesk://ruling?floor=\(f.floor)\">管理记录</a>"
     }
 
     /// 已赞 / 已投喂的显示成高亮文字，进行中显示省略号，都不可点

@@ -49,6 +49,8 @@ final class AppModel: ObservableObject {
     let prefs = Preferences()
     let exporter: ExportModel
     let polls: PollModel
+    /// 第三方全量管理记录索引（只在点开「管理记录」时请求）
+    let rulingIndex = RulingIndexService()
     private var autoCheckIns = AutoCheckInLedger()
     private var autoCheckInTimer: Task<Void, Never>?
     /// 自动签到的定时检查间隔（跨零点补签；不依赖未读轮询和通知开关）
@@ -371,6 +373,7 @@ final class AppModel: ObservableObject {
         // 换账号：旧账号发起、还没完成的点赞 / 投喂 / 收藏、上传、发帖草稿都作废
         reader.resetActions()
         reader.pollUnknown = []
+        reader.clearBadges()
         uploads.cancelAll()
         compose.reset()
         poller.reset()

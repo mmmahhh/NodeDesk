@@ -186,6 +186,14 @@ final class SiteClient {
         }
     }
 
+    /// 阅读页楼层徽标：不经响应缓存（结果由 ReaderModel 自己记着，不挤掉别的缓存条目）
+    func userBadge(uid: Int) async throws -> UserBadge {
+        guard uid > 0 else { throw SiteError.badPath }
+        let envelope: UserProfileEnvelope = try await getJSON("/api/account/getInfo/\(uid)")
+        let rank = envelope.detail.rank.flatMap { (0...100).contains($0) ? $0 : nil }
+        return UserBadge(rank: rank, joinedAt: envelope.detail.created_at.flatMap(TimeText.date))
+    }
+
     func userDiscussions(uid: Int, page: Int) async throws -> [UserDiscussion] {
         guard uid > 0, page >= 1 else { throw SiteError.badPath }
         return try await cache.value("user:\(uid):posts:\(page)") { [self] in

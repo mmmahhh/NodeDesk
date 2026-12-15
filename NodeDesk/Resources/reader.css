@@ -64,6 +64,17 @@ a:hover { text-decoration: underline; }
   color: var(--accent); background: var(--accent-soft); border-radius: 5px;
   padding: 0 6px; font-size: 11px; font-weight: 600; line-height: 1.7;
 }
+.floor .lv-badge {
+  display: inline-flex; border: 1px solid var(--accent); border-radius: 6px; overflow: hidden;
+  font-size: 11px; font-weight: 600; line-height: 1.6; color: var(--accent); background: var(--accent-soft);
+}
+.floor .lv-badge > span { padding: 0 6px; }
+.floor .lv-badge > span + span { border-left: 1px solid var(--accent); }
+.floor a.ruling-link {
+  font-size: 11px; line-height: 1.6; padding: 0 7px; border: 1px solid var(--line); border-radius: 6px;
+  color: var(--muted); text-decoration: none; background: var(--hover);
+}
+.floor a.ruling-link:hover { color: var(--accent); border-color: var(--accent); }
 .floor .floor-no {
   margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums;
   padding: 0 7px; border-radius: 6px; background: var(--hover);

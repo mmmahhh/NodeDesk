@@ -79,6 +79,22 @@ final class FakePostSource: PostSource {
     }
     var cancelledPollReads = 0
 
+    /// 楼层徽标：记录请求顺序和同时在途的最大数
+    var badgeCalls: [Int] = []
+    var badgeGate: Gate?
+    var badgeErrors: [Int: Error] = [:]
+    var badgeInFlight = 0
+    var badgeMaxInFlight = 0
+    func userBadge(uid: Int) async throws -> UserBadge {
+        badgeCalls.append(uid)
+        badgeInFlight += 1
+        badgeMaxInFlight = max(badgeMaxInFlight, badgeInFlight)
+        defer { badgeInFlight -= 1 }
+        if let badgeGate { try await badgeGate.wait() }
+        if let e = badgeErrors[uid] { throw e }
+        return UserBadge(rank: uid % 7, joinedAt: Date(timeIntervalSince1970: 0))
+    }
+
     var voteCalls: [[Int]] = []
     var pollVoteGate: Gate?
     var pollVoteError: Error?

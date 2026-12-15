@@ -199,6 +199,66 @@ private let png = UploadFile(name: "a.png", mime: "image/png", data: Data([0x89,
     }
 }
 
+/// 第三方管理记录索引：只发 uid/mode/page/per_page，不带 cookie，拒绝跳转，返回当不可信输入
+@MainActor
+@Suite struct RulingIndexClientTests {
+    init() { StubProtocol.requests = [] }
+
+    private func client() -> RulingIndexClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubProtocol.self]
+        return RulingIndexClient(configuration: config)
+    }
+
+    private static let sample = #"""
+        {"success":true,"data":[{"id":31509,"request":"{\"target\":{\"id\":221999},\"postSummary\":{\"locked\":true}}",
+          "admin_member_id":1,"admin_member_name":"Lloyd","target_member_id":1,"target_member_name":"Lloyd",
+          "post_id":16700,"comment_id":221999,"floor_index":0,"created_at":"2026-08-24T15:29:48.000Z"}],
+         "exactCount":13,"relatedCount":138,"total":13,"page":1,"perPage":20,"totalPages":1,
+         "index":{"totalRecords":35206,"backfillComplete":true,"coveragePct":100}}
+        """#
+
+    @Test func querySendsOnlyUidModePage() async throws {
+        let body = Data(Self.sample.utf8)
+        StubProtocol.handler = { _ in (200, [:], body) }
+        let page = try await client().query(uid: 30820, mode: .related, page: 2)
+        let r = try #require(StubProtocol.requests.first)
+        #expect(r.url?.absoluteString == "https://nsrule.bulo.top/api/ruling?uid=30820&mode=related&page=2&per_page=20")
+        #expect(r.value(forHTTPHeaderField: "Cookie") == nil && r.value(forHTTPHeaderField: "Referer") == nil)
+        #expect(page.exactCount == 13 && page.relatedCount == 138 && page.indexTotal == 35206 && page.indexComplete)
+        #expect(page.records == [RulingRecord(id: 31509, targetUid: 1, targetName: "Lloyd", adminUid: 1, adminName: "Lloyd",
+                                              postId: 16700, floor: 0, request: #"{"target":{"id":221999},"postSummary":{"locked":true}}"#,
+                                              createdAt: "2026-08-24T15:29:48.000Z")])
+        for (uid, p) in [(0, 1), (-3, 1), (5, 0), (5, 1001)] {
+            await #expect(throws: SiteError.badPath) { _ = try await client().query(uid: uid, mode: .exact, page: p) }
+        }
+        #expect(StubProtocol.requests.count == 1)              // 非法参数不发请求
+    }
+
+    @Test func errorsAndRedirect() async throws {
+        let cases: [(Int, [String: String], String, String)] = [
+            (429, [:], "{}", "查询过于频繁，请稍后再试"),
+            (500, [:], "{}", "管理记录服务响应异常（HTTP 500）"),
+            (302, ["Location": "https://evil.example/x"], "", "管理记录服务响应异常（HTTP 302）"),
+            (200, [:], "<html>", "管理记录服务返回格式异常"),
+            (200, [:], #"{"success":false,"message":"维护中"}"#, "维护中"),
+            (200, [:], #"{"success":false}"#, "查询管理记录失败"),
+        ]
+        for (status, headers, body, message) in cases {
+            StubProtocol.handler = { _ in (status, headers, Data(body.utf8)) }
+            await #expect(throws: RulingIndexClient.Failure(message: message, isRateLimited: status == 429)) {
+                _ = try await client().query(uid: 1, mode: .exact, page: 1)
+            }
+        }
+        #expect(StubProtocol.requests.allSatisfy { $0.url?.host == "nsrule.bulo.top" })   // 跳转没跟
+        #expect(StubProtocol.requests.allSatisfy { $0.value(forHTTPHeaderField: "Cookie") == nil })
+        StubProtocol.handler = { _ in (200, [:], Data(count: RulingIndexClient.maxBytes + 1)) }
+        await #expect(throws: RulingIndexClient.Failure(message: RulingIndexClient.tooLarge)) {
+            _ = try await client().query(uid: 1, mode: .exact, page: 1)
+        }
+    }
+}
+
 }
 
 @Suite struct KeychainTests {

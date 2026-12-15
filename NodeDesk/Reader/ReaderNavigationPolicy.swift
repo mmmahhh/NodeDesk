@@ -12,6 +12,8 @@ enum ReaderAction: Sendable, Equatable {
     case webPoll(floor: Int)
     /// 帖子里的投票卡片：在 App 里投票
     case pollVote(floor: Int, id: Int)
+    /// 楼层用户的管理记录（第三方全量索引）
+    case ruling(floor: Int)
     case openPost(id: Int, page: Int, floor: Int?)
     case external(URL)
 }
@@ -41,6 +43,7 @@ enum ReaderNavigationPolicy {
             case "like": return .action(.like(floor))
             case "user": return .action(.user(floor: floor))
             case "webpoll": return .action(.webPoll(floor: floor))
+            case "ruling": return .action(.ruling(floor: floor))
             case "pollvote":
                 guard let id = comps.queryItems?.first(where: { $0.name == "id" })?.value.flatMap(asciiInt), id > 0 else { return .cancel }
                 return .action(.pollVote(floor: floor, id: id))
