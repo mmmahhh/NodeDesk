@@ -56,5 +56,20 @@ struct ReaderHTMLTests {
         #expect(html.contains("href=\"nodedesk://quote?floor=3\""))
         #expect(html.contains("href=\"nodedesk://reply?floor=3\""))
         #expect(html.contains("#3"))
+        #expect(html.contains("href=\"nodedesk://upvote?floor=3\">赞 0</a>"))
+        #expect(html.contains("href=\"nodedesk://like?floor=3\">鸡腿 0</a>"))
+        #expect(html.contains("href=\"nodedesk://user?floor=3\""))
+    }
+
+    @Test func votedAndPendingAreNotLinks() {
+        var a = floor(1, uid: 2)
+        a.upvoted = true; a.upvotes = 5; a.likePending = true
+        var b = floor(2, uid: 3)
+        b.canVote = false
+        let html = ReaderHTML.document(doc([a, b]), dark: false, opOnly: false)
+        #expect(html.contains("<span class=\"vote on\">赞 5</span>"))
+        #expect(html.contains("<span class=\"vote\">鸡腿 …</span>"))
+        #expect(!html.contains("nodedesk://upvote?floor=1") && !html.contains("nodedesk://like?floor=1"))
+        #expect(!html.contains("nodedesk://upvote?floor=2"))
     }
 }

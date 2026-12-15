@@ -35,6 +35,9 @@ struct ConversationView: View {
         .toolbar {
             Button { app.closeDetail() } label: { Label("关闭", systemImage: "xmark") }
                 .keyboardShortcut(.cancelAction)
+            if let peer = inbox.currentPeer {
+                Button { app.openUser(peer) } label: { Label("查看主页", systemImage: "person.crop.circle") }
+            }
         }
     }
 

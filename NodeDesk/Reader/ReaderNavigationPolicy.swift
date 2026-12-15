@@ -4,6 +4,10 @@ import WebKit
 enum ReaderAction: Sendable, Equatable {
     case quote(Int)
     case reply(Int)
+    case upvote(Int)
+    case like(Int)
+    /// 点了某层的头像 / 用户名，由界面换成 uid
+    case user(floor: Int)
     case openPost(id: Int, page: Int, floor: Int?)
     case external(URL)
 }
@@ -29,6 +33,9 @@ enum ReaderNavigationPolicy {
             switch comps.host {
             case "quote": return .action(.quote(floor))
             case "reply": return .action(.reply(floor))
+            case "upvote": return .action(.upvote(floor))
+            case "like": return .action(.like(floor))
+            case "user": return .action(.user(floor: floor))
             default: return .cancel
             }
         }

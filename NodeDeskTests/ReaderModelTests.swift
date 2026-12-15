@@ -36,6 +36,32 @@ final class FakePostSource: PostSource {
     }
 
     var replyGate: Gate?
+    var voteGate: Gate?
+    var votes: [(VoteKind, Int)] = []
+    var voteResult: Int? = 7
+    var voteError: SiteError?
+    var quota = FreeLikeQuota(maxFreeLike: 3, freeLikeUsed: 1)
+    var quotaCalls = 0
+    var collectCalls: [Bool] = []
+
+    func vote(_ kind: VoteKind, commentId: Int, postId: Int) async throws -> Int? {
+        if let voteGate { try await voteGate.wait() }
+        try Task.checkCancellation()
+        if let voteError { throw voteError }
+        votes.append((kind, commentId))
+        return voteResult
+    }
+
+    func freeLikeQuota() async throws -> FreeLikeQuota {
+        quotaCalls += 1
+        return quota
+    }
+
+    func setCollected(_ collected: Bool, postId: Int) async throws -> Bool {
+        if let voteGate { try await voteGate.wait() }
+        collectCalls.append(collected)
+        return collected
+    }
     /// 被取消的读取次数（切换帖子应取消旧请求）
     var cancelledReads = 0
 
@@ -356,5 +382,135 @@ func floors(page: Int, perPage: Int = 10, upTo last: Int = .max) -> [Comment] {
         #expect(doc.categoryName == "日常")
         #expect(doc.floors.map(\.isOp) == [true, false, false])
         #expect(!doc.floors[2].html.contains("secret"))
+    }
+
+    // MARK: - 点赞 / 投喂 / 收藏
+
+    private func ready(_ src: FakePostSource, upTo: Int = 3) async -> ReaderModel {
+        let model = ReaderModel(source: src)
+        model.open(postId: 5)
+        await yieldUntil { src.waiting == 1 }
+        src.complete(postPage(5, page: 1, pageCount: 1, comments: floors(page: 1, upTo: upTo)))
+        await yieldUntil { model.phase == .ready }
+        return model
+    }
+
+    @Test func upvoteMarksCommentWithReturnedCount() async {
+        let src = FakePostSource()
+        let model = await ready(src)
+        model.upvote(floor: 2)
+        await yieldUntil { !model.voteOverlay.isEmpty }
+        let c = model.comments.first { $0.floor == 2 }!
+        #expect(c.upvoted && c.upvotes == 7)
+        #expect(src.votes.map(\.1) == [1002])
+        model.upvote(floor: 2)                                // 已赞，不再发
+        for _ in 0..<10 { await Task.yield() }
+        #expect(src.votes.count == 1)
+    }
+
+    @Test func staleReadStartedBeforeVoteDoesNotOverwrite() async {
+        let src = FakePostSource()
+        let model = await ready(src)
+        model.refresh()                                        // 旧读取在写之前发出
+        await yieldUntil { src.waiting == 1 }
+        model.upvote(floor: 2)
+        await yieldUntil { !model.voteOverlay.isEmpty }
+        src.complete(postPage(5, page: 1, pageCount: 1, comments: floors(page: 1, upTo: 3)))   // 不含点赞
+        for _ in 0..<20 { await Task.yield() }
+        #expect(model.comments.first { $0.floor == 2 }!.upvoted)
+        // 写成功之后才发出的读取会把覆盖层撤掉，以站点数据为准
+        model.refresh()
+        await yieldUntil { src.waiting == 1 }
+        var fresh = floors(page: 1, upTo: 3)
+        fresh[2].upvoted = true; fresh[2].upvotes = 8
+        src.complete(postPage(5, page: 1, pageCount: 1, comments: fresh))
+        await yieldUntil { model.voteOverlay.isEmpty }
+        #expect(model.comments.first { $0.floor == 2 }!.upvotes == 8)
+    }
+
+    @Test func concurrentVotesOnTwoFloorsBothKept() async {
+        let src = FakePostSource()
+        src.voteGate = Gate()
+        let model = await ready(src)
+        model.upvote(floor: 1)
+        model.upvote(floor: 2)
+        await yieldUntil { src.voteGate!.waiting == 2 }
+        src.voteGate!.openNext()
+        src.voteGate!.openNext()
+        await yieldUntil { model.voteOverlay.count == 2 }
+        #expect(model.comments.filter(\.upvoted).map(\.floor) == [1, 2])
+    }
+
+    @Test func likeAsksWithFreshQuotaAndIsExclusive() async {
+        let src = FakePostSource()
+        let model = await ready(src)
+        model.requestLike(floor: 1)
+        model.requestLike(floor: 2)                            // 同一时间只允许一个投喂
+        await yieldUntil { model.likeConfirm != nil }
+        #expect(model.likeConfirm?.intent.floor == 1)
+        #expect(model.likeConfirm?.freeRemaining == 2)
+        #expect(src.quotaCalls == 1)
+        #expect(src.votes.isEmpty)                             // 确认前不发
+        model.confirmLike()
+        await yieldUntil { !model.isLiking }
+        #expect(src.votes.map(\.0) == [.like])
+        model.requestLike(floor: 2)
+        await yieldUntil { model.likeConfirm != nil }
+        model.cancelLike()
+        for _ in 0..<10 { await Task.yield() }
+        #expect(src.votes.count == 1)
+        #expect(src.quotaCalls == 2)                           // 每次都重新查额度
+    }
+
+    @Test func switchingPostDuringConfirmSendsNothing() async {
+        let src = FakePostSource()
+        let model = await ready(src)
+        model.requestLike(floor: 1)
+        await yieldUntil { model.likeConfirm != nil }
+        let stale = model.likeConfirm!
+        model.open(postId: 6)                                  // 确认框还开着就切帖
+        #expect(model.likeConfirm == nil)
+        model.likeConfirm = stale                              // 模拟旧确认框晚点被点
+        model.confirmLike()
+        for _ in 0..<10 { await Task.yield() }
+        #expect(src.votes.isEmpty)
+    }
+
+    @Test func queuedVoteIsCancelledWhenSwitchingAwayAndBack() async {
+        let src = FakePostSource()
+        src.voteGate = Gate()
+        let model = await ready(src)
+        model.upvote(floor: 1)
+        await yieldUntil { src.voteGate!.waiting == 1 }        // 还在排队等许可
+        model.open(postId: 6)
+        model.open(postId: 5)                                  // A→B→A
+        src.voteGate!.openNext()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(src.votes.isEmpty)                             // 任务已取消，没发出
+        #expect(model.voteOverlay.isEmpty)
+    }
+
+    @Test func failedVoteShowsErrorAndKeepsState() async {
+        let src = FakePostSource()
+        src.voteError = .network("不能给自己点赞")
+        let model = await ready(src)
+        model.upvote(floor: 1)
+        await yieldUntil { model.actionError != nil }
+        #expect(model.actionError == "不能给自己点赞")
+        #expect(!model.comments.first { $0.floor == 1 }!.upvoted)
+        #expect(model.pendingVotes.isEmpty)
+    }
+
+    @Test func collectToggleUsesOverlayAndSequence() async {
+        let src = FakePostSource()
+        let model = await ready(src)
+        #expect(!model.isCollected)
+        model.toggleCollected()
+        await yieldUntil { !model.isCollecting }
+        #expect(model.isCollected && model.collectionCount == 1)
+        model.toggleCollected()
+        await yieldUntil { !model.isCollecting && !model.isCollected }
+        #expect(model.collectionCount == 0)
+        #expect(src.collectCalls == [true, false])
     }
 }

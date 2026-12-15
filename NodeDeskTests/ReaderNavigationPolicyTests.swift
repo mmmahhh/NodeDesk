@@ -36,6 +36,14 @@ struct ReaderNavigationPolicyTests {
         #expect(decide("nodedesk://reply?floor=3") == .action(.reply(3)))
     }
 
+    @Test func voteAndUserLinks() {
+        #expect(decide("nodedesk://upvote?floor=2") == .action(.upvote(2)))
+        #expect(decide("nodedesk://like?floor=3") == .action(.like(3)))
+        #expect(decide("nodedesk://user?floor=2") == .action(.user(floor: 2)))
+        #expect(decide("nodedesk://like?floor=9") == .cancel)
+        #expect(decide("nodedesk://upvote?floor=-1") == .cancel)
+    }
+
     @Test func invalidQuoteCancelled() {
         #expect(decide("nodedesk://quote?floor=9") == .cancel)      // 楼层不存在
         #expect(decide("nodedesk://quote?floor=abc") == .cancel)    // 不是整数

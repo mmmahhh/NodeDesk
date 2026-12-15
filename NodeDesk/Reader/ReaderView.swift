@@ -28,6 +28,17 @@ struct ReaderView: View {
         }
         .navigationTitle(reader.info?.title ?? "")
         .toolbar { toolbar }
+        .alert("投喂鸡腿", isPresented: Binding(get: { reader.likeConfirm != nil }, set: { if !$0 { reader.cancelLike() } }),
+               presenting: reader.likeConfirm) { _ in
+            Button("投喂") { reader.confirmLike() }
+            Button("取消", role: .cancel) { reader.cancelLike() }
+        } message: { confirm in
+            Text(confirm.message)
+        }
+        .alert("操作失败", isPresented: Binding(get: { reader.actionError != nil }, set: { if !$0 { reader.actionError = nil } }),
+               presenting: reader.actionError) { _ in
+            Button("好") { reader.actionError = nil }
+        } message: { Text($0) }
     }
 
     @ViewBuilder private var content: some View {
@@ -100,6 +111,14 @@ struct ReaderView: View {
                 .help("只看楼主")
             Button { reader.refresh() } label: { Label("刷新", systemImage: "arrow.clockwise") }
             Button {
+                guard app.user != nil else { app.showLogin = true; return }
+                reader.toggleCollected()
+            } label: {
+                Label(reader.isCollected ? "取消收藏" : "收藏", systemImage: reader.isCollected ? "star.fill" : "star")
+            }
+            .disabled(reader.isCollecting || reader.info == nil)
+            .help(reader.isCollected ? "取消收藏（\(reader.collectionCount) 人收藏）" : "收藏（\(reader.collectionCount) 人收藏）")
+            Button {
                 if let id = reader.postId, let url = URL(string: "https://www.nodeseek.com/post-\(id)-1") {
                     NSWorkspace.shared.open(url)
                 }
@@ -116,6 +135,14 @@ struct ReaderView: View {
         case .reply(let floor):
             guard let f = doc.floors.first(where: { $0.floor == floor }) else { return }
             composerInsert = .reply(name: f.name, floor: floor)
+        case .upvote(let floor):
+            guard app.user != nil else { app.showLogin = true; return }
+            reader.upvote(floor: floor)
+        case .like(let floor):
+            guard app.user != nil else { app.showLogin = true; return }
+            reader.requestLike(floor: floor)
+        case .user(let floor):
+            if let f = doc.floors.first(where: { $0.floor == floor }) { app.openUser(f.uid) }
         case .openPost(let id, let page, let floor):
             app.openPost(id, floor: floor, page: floor == nil ? page : nil)
         case .external(let url):

@@ -37,19 +37,32 @@ enum ReaderHTML {
             out += """
             <section id="f\(f.floor)" class="floor">
             <div class="meta">
-            <img class="avatar" src="\(escape(f.avatarPath))" alt="">
-            <span class="name">\(escape(f.name))</span>\(f.isOp ? "<span class=\"op-badge\">楼主</span>" : "")
+            <a class="user" href="nodedesk://user?floor=\(f.floor)"><img class="avatar" src="\(escape(f.avatarPath))" alt="">
+            <span class="name">\(escape(f.name))</span></a>\(f.isOp ? "<span class=\"op-badge\">楼主</span>" : "")
             <time>\(escape(f.timeText))</time>
             <span class="floor-no">#\(f.floor)</span>
             </div>
             <article class="post-content">\(f.html)</article>
-            <div class="actions"><a href="nodedesk://quote?floor=\(f.floor)">引用</a><a href="nodedesk://reply?floor=\(f.floor)">回复</a></div>
+            <div class="actions"><a href="nodedesk://quote?floor=\(f.floor)">引用</a><a href="nodedesk://reply?floor=\(f.floor)">回复</a>\(f.canVote ? voteLinks(f) : "")</div>
             </section>
 
             """
         }
         out += "</body>\n</html>\n"
         return out
+    }
+
+    /// 已赞 / 已投喂的显示成高亮文字，进行中显示省略号，都不可点
+    static func voteLinks(_ f: ReaderFloor) -> String {
+        func item(_ host: String, _ label: String, count: Int, done: Bool, pending: Bool) -> String {
+            let text = "\(label) \(count)"
+            if done { return "<span class=\"vote on\">\(text)</span>" }
+            if pending { return "<span class=\"vote\">\(label) …</span>" }
+            return "<a class=\"vote\" href=\"nodedesk://\(host)?floor=\(f.floor)\">\(text)</a>"
+        }
+        return "<span class=\"spacer\"></span>"
+            + item("upvote", "赞", count: f.upvotes, done: f.upvoted, pending: f.upvotePending)
+            + item("like", "鸡腿", count: f.likes, done: f.liked, pending: f.likePending)
     }
 
     /// 文本和属性值转义：& < > " '

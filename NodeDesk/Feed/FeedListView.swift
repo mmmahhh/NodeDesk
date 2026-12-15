@@ -4,12 +4,15 @@ struct FeedListView: View {
     @ObservedObject var app: AppModel
     @ObservedObject var feed: FeedModel
     @ObservedObject var reader: ReaderModel
+    @State private var searchText = ""
+    @State private var isSearchInvalid = false
 
     var body: some View {
         List(selection: selectionBinding) {
             ForEach(feed.items) { item in
-                FeedRow(item: item, showCategory: feed.category == "all" || feed.category == "award",
-                        newReplies: feed.newReplies(item), prefetch: { await app.client.prefetch(postId: item.postId) })
+                FeedRow(item: item, showCategory: feed.query != nil || feed.category == "all" || feed.category == "award",
+                        newReplies: feed.newReplies(item), prefetch: { await app.client.prefetch(postId: item.postId) },
+                        openAuthor: { app.openUser(item.authorUid) })
                     .tag(item.postId)
                     .onAppear { if item.postId == feed.items.last?.postId { feed.loadMore() } }
             }
@@ -17,7 +20,19 @@ struct FeedListView: View {
         }
         .listStyle(.inset)
         .overlay { emptyState }
-        .navigationTitle(app.categoryName(feed.category))
+        .navigationTitle(feed.query.map { "搜索：\($0)" } ?? app.categoryName(feed.category))
+        .searchable(text: $searchText, placement: .toolbar, prompt: "搜索帖子")
+        .onSubmit(of: .search) {
+            isSearchInvalid = !feed.search(searchText)
+        }
+        .onChange(of: searchText) { _, text in
+            // 点了搜索框的清除按钮：回到原频道
+            if text.isEmpty, feed.query != nil { feed.search("") }
+        }
+        .onChange(of: feed.query) { _, query in if query == nil { searchText = "" } }
+        .alert("搜索词太长", isPresented: $isSearchInvalid) {
+            Button("好") {}
+        } message: { Text("最多 \(SiteClient.maxQueryLength) 个字。") }
         .navigationSubtitle(feed.items.isEmpty ? "" : "\(feed.items.count) 条")
         .toolbar {
             ToolbarItemGroup {
@@ -66,9 +81,14 @@ struct FeedListView: View {
                     Text(message)
                 } actions: {
                     Button("重试") { feed.retry() }
+                    if feed.query != nil, app.user == nil { Button("登录") { app.showLogin = true } }
                 }
             default:
-                ContentUnavailableView("暂无帖子", systemImage: "tray")
+                if let query = feed.query {
+                    ContentUnavailableView.search(text: query)
+                } else {
+                    ContentUnavailableView("暂无帖子", systemImage: "tray")
+                }
             }
         }
     }
@@ -81,6 +101,7 @@ private struct FeedRow: View {
     let showCategory: Bool
     let newReplies: Int?
     let prefetch: () async -> Void
+    let openAuthor: () -> Void
     @State private var hoverTask: Task<Void, Never>?
 
     var body: some View {
@@ -98,8 +119,14 @@ private struct FeedRow: View {
                 .lineLimit(2)
                 .foregroundStyle(newReplies == nil ? .primary : .secondary)
             HStack(spacing: 6) {
-                Avatar(uid: item.authorUid, size: 16)
-                Text(item.authorName)
+                Button(action: openAuthor) {
+                    HStack(spacing: 6) {
+                        Avatar(uid: item.authorUid, size: 16)
+                        Text(item.authorName)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("查看 \(item.authorName) 的主页")
                 Spacer()
                 Label("\(item.views)", systemImage: "eye").labelStyle(.titleAndIcon)
             }

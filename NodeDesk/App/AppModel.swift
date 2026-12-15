@@ -8,7 +8,7 @@ enum SidebarItem: Hashable {
 }
 
 enum DetailItem: Equatable {
-    case none, post, conversation
+    case none, post, conversation, user
 }
 
 enum Appearance: String, CaseIterable, Identifiable {
@@ -46,6 +46,7 @@ final class AppModel: ObservableObject {
     let feed: FeedModel
     let reader: ReaderModel
     let inbox: InboxModel
+    let users: UserModel
 
     @Published private(set) var sessionID = 0
     @Published private(set) var user: CurrentUser?
@@ -75,6 +76,7 @@ final class AppModel: ObservableObject {
         feed = FeedModel(source: client)
         reader = ReaderModel(source: client)
         inbox = InboxModel(source: client)
+        users = UserModel(source: client)
         appearance = UserDefaults.standard.string(forKey: Self.appearanceKey).flatMap(Appearance.init) ?? .system
         inbox.onViewedChange = { [weak self] in self?.refreshUnread() }
     }
@@ -137,6 +139,10 @@ final class AppModel: ObservableObject {
         sessionID += 1
         client.cache.invalidateAll()
         inbox.reset()
+        // 换账号：旧账号发起、还没完成的点赞 / 投喂 / 收藏作废
+        reader.resetActions()
+        if detail == .user { detail = .none }
+        users.close()
         apply(config)
         feed.refresh()
     }
@@ -151,6 +157,7 @@ final class AppModel: ObservableObject {
         // 2. 清空账号相关状态
         inbox.reset()
         reader.reset()
+        users.close()
         if detail != .none { detail = .none }
         user = nil
         unread = .zero
@@ -250,8 +257,14 @@ final class AppModel: ObservableObject {
         detail = .conversation
     }
 
+    func openUser(_ uid: Int) {
+        users.open(uid: uid)
+        detail = .user
+    }
+
     func closeDetail() {
         reader.close()
+        users.close()
         inbox.closeConversation()
         detail = .none
     }
@@ -276,5 +289,6 @@ final class AppModel: ObservableObject {
         }
         if detail == .post { reader.refresh() }
         if detail == .conversation, let uid = inbox.currentPeer { inbox.openConversation(with: uid) }
+        if detail == .user, let uid = users.uid { users.open(uid: uid) }
     }
 }

@@ -4,6 +4,9 @@ import Foundation
 protocol PostSource: AnyObject {
     func post(id: Int, page: Int, force: Bool) async throws -> PostPage
     func reply(postId: Int, content: String) async throws
+    func vote(_ kind: VoteKind, commentId: Int, postId: Int) async throws -> Int?
+    func freeLikeQuota() async throws -> FreeLikeQuota
+    func setCollected(_ collected: Bool, postId: Int) async throws -> Bool
 }
 
 extension SiteClient: PostSource {}
@@ -35,7 +38,25 @@ final class ReaderModel: ObservableObject {
     /// 在途的加载任务：换帖子、关闭、换代次时取消，取消经缓存传到底层 fetch，不占着并发许可
     private var loadTasks: [UUID: Task<Void, Never>] = [:]
     private var scrollSerial = 0
-    private let source: PostSource
+    let source: PostSource
+
+    // MARK: 点赞 / 投喂 / 收藏（ReaderModel+Actions.swift）
+
+    /// 每次 open / close 加一：写操作的意图绑定它，A→B→A 也会失效
+    var openSerial = 0
+    /// 写成功计数；覆盖层条目和页面读取都记它，用来判断读取是否包含了写的结果
+    var writeSeq = 0
+    /// 写成功后的状态，盖在页面数据上，避免写之前发出的读取晚到后把状态覆盖回去
+    @Published var voteOverlay: [VoteKey: VoteMark] = [:]
+    @Published var collectOverlay: CollectMark?
+    @Published var pendingVotes: Set<VoteKey> = []
+    @Published var isLiking = false
+    @Published var isCollecting = false
+    /// 等用户确认的投喂（带免费额度）
+    @Published var likeConfirm: LikeConfirm?
+    @Published var actionError: String?
+    /// 写操作任务：open / close 时取消（refresh 不取消）
+    var actionTasks: [UUID: Task<Void, Never>] = [:]
 
     init(source: PostSource) {
         self.source = source
@@ -46,7 +67,9 @@ final class ReaderModel: ObservableObject {
     /// 评论按页码升序拼接，同一 commentId 只保留第一次出现
     var comments: [Comment] {
         var seen = Set<Int>()
-        return loadedPages.keys.sorted().flatMap { loadedPages[$0]! }.filter { seen.insert($0.commentId).inserted }
+        return loadedPages.keys.sorted().flatMap { loadedPages[$0]! }
+            .filter { seen.insert($0.commentId).inserted }
+            .map(applyOverlay)
     }
 
     var maxLoadedPage: Int? { loadedPages.keys.max() }
@@ -80,6 +103,7 @@ final class ReaderModel: ObservableObject {
 
     func open(postId: Int, floor: Int? = nil, page: Int? = nil) {
         cancelLoads()
+        resetActions()
         loadToken += 1
         let token = loadToken
         self.postId = postId
@@ -111,6 +135,7 @@ final class ReaderModel: ObservableObject {
 
     func close() {
         cancelLoads()
+        resetActions()
         loadToken += 1
         postId = nil
         info = nil
@@ -219,9 +244,11 @@ final class ReaderModel: ObservableObject {
         defer {
             if token == loadToken, pageVersion[page] == version { loadingPages.remove(page) }
         }
+        let readSeq = writeSeq
         do {
             let result = try await source.post(id: postId, page: page, force: force)
             guard token == loadToken, pageVersion[page] == version else { return }
+            dropOverlay(coveredBy: result, readSeq: readSeq)
             info = result
             perPage = result.perPage
             pageCount = max(result.pageCount, 1)
@@ -254,7 +281,12 @@ extension ReaderModel {
         let floors = comments.map { c in
             ReaderFloor(floor: c.floor, page: pageOf[c.commentId] ?? 1, uid: c.poster.uid, name: c.poster.name,
                         avatarPath: c.poster.avatar, isOp: c.poster.uid == info.op.uid, timeText: TimeText.relative(iso: c.createdISO, fallback: c.createdText),
-                        html: c.blocked ? "<p><em>该评论已被屏蔽</em></p>" : c.html)
+                        html: c.blocked ? "<p><em>该评论已被屏蔽</em></p>" : c.html,
+                        upvotes: c.upvotes, likes: c.likes, upvoted: c.upvoted, liked: c.liked,
+                        upvotePending: pendingVotes.contains(VoteKey(commentId: c.commentId, kind: .upvote)),
+                        likePending: pendingVotes.contains(VoteKey(commentId: c.commentId, kind: .like))
+                            || likeConfirm?.intent.commentId == c.commentId,
+                        canVote: !c.blocked)
         }
         return ReaderDocument(postId: info.postId, title: info.title, categoryName: info.categoryWord ?? info.category ?? "",
                               opUid: info.op.uid, floors: floors)

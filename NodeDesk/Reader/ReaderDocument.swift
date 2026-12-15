@@ -19,4 +19,12 @@ struct ReaderFloor: Sendable, Equatable {
     let timeText: String
     /// 已经过 bridge 白名单清洗（R5），模板原样输出。
     let html: String
+    var upvotes = 0
+    var likes = 0
+    var upvoted = false
+    var liked = false
+    var upvotePending = false
+    var likePending = false
+    /// 屏蔽的评论不显示赞和鸡腿
+    var canVote = true
 }
