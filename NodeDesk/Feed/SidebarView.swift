@@ -6,17 +6,17 @@ struct SidebarView: View {
     var body: some View {
         List(selection: $app.selection) {
             Section("频道") {
-                Label("全部讨论", systemImage: "bubble.left.and.bubble.right").tag(SidebarItem.channel("all"))
-                Label("精品推荐", systemImage: "star").tag(SidebarItem.channel("award"))
+                row("全部讨论", icon: "tray.full").tag(SidebarItem.channel("all"))
+                row("精品推荐", icon: "sparkles").tag(SidebarItem.channel("award"))
             }
             Section("版块") {
                 ForEach(app.categories) { category in
-                    Label(category.cn_text, systemImage: "number").tag(SidebarItem.channel(category.key))
+                    row(category.cn_text, icon: Self.icon(for: category.key)).tag(SidebarItem.channel(category.key))
                 }
             }
             if app.user != nil {
                 Section("我的") {
-                    Label("收件箱", systemImage: "tray")
+                    row("收件箱", icon: "bell")
                         .badge(app.unread.all)
                         .tag(SidebarItem.inbox)
                 }
@@ -27,14 +27,46 @@ struct SidebarView: View {
         .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 280)
     }
 
+    /// 单色小图标，和 Linear 风格的侧栏一致
+    private func row(_ title: String, icon: String) -> some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: icon)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+        }
+    }
+
+    static func icon(for key: String) -> String {
+        switch key {
+        case "daily": "cup.and.saucer"
+        case "tech": "cpu"
+        case "info": "newspaper"
+        case "review": "checkmark.seal"
+        case "trade": "arrow.left.arrow.right"
+        case "carpool": "person.2"
+        case "promotion": "megaphone"
+        case "life": "leaf"
+        case "dev": "chevron.left.forwardslash.chevron.right"
+        case "photo-share": "photo"
+        case "expose": "exclamationmark.bubble"
+        case "sandbox": "shippingbox"
+        default: "number"
+        }
+    }
+
     private var footer: some View {
         HStack(spacing: 8) {
             if let user = app.user {
                 Avatar(uid: user.member_id, size: 24)
                 Text(user.member_name).lineLimit(1)
             } else {
-                Image(systemName: "person.crop.circle").font(.title2).foregroundStyle(.secondary)
-                Text("未登录").foregroundStyle(.secondary)
+                Button { app.showLogin = true } label: {
+                    Label("登录", systemImage: "person.crop.circle")
+                }
+                .buttonStyle(.borderless)
             }
             Spacer()
             Menu {
@@ -57,7 +89,6 @@ struct SidebarView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.bar)
     }
 }
 
