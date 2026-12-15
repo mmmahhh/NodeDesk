@@ -1,0 +1,38 @@
+name: NodeDesk
+options:
+  bundleIdPrefix: app.nodedesk
+  deploymentTarget: { macOS: "14.0" }
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  NodeDesk:
+    type: application
+    platform: macOS
+    sources: [NodeDesk]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.nodedesk.NodeDesk
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: NodeDesk
+        INFOPLIST_KEY_NSHumanReadableCopyright: "非官方第三方 NodeSeek 客户端"
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: NodeDesk/NodeDesk.entitlements
+  NodeDeskTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [NodeDeskTests]
+    dependencies: [{ target: NodeDesk }]
+    settings:
+      base:
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/NodeDesk.app/Contents/MacOS/NodeDesk"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.nodedesk.NodeDeskTests
+schemes:
+  NodeDesk:
+    build: { targets: { NodeDesk: all, NodeDeskTests: [test] } }
+    test: { targets: [NodeDeskTests] }

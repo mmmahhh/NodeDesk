@@ -153,6 +153,8 @@ targets:
       base:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/NodeDesk.app/Contents/MacOS/NodeDesk"
         BUNDLE_LOADER: "$(TEST_HOST)"
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.nodedesk.NodeDeskTests
 schemes:
   NodeDesk:
     build: { targets: { NodeDesk: all, NodeDeskTests: [test] } }
