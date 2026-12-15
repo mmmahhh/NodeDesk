@@ -14,8 +14,17 @@ enum NotificationKind: String, Sendable {
     var bodyKey: String { self == .reply ? "replys" : "atMe" }
 }
 
+enum VoteKind: String, Sendable {
+    case upvote   // 点赞
+    case like     // 投喂鸡腿
+}
+
 enum WriteAction: Sendable, Equatable {
     case reply(postId: Int)
+    case vote(postId: Int)
+    case collect(postId: Int)
+    case newDiscussion
+    case follow(uid: Int)
     case markViewed(NotificationKind)
     case sendMessage(to: Int)
     case messagesViewed(peer: Int)
@@ -51,6 +60,28 @@ final class SiteClient {
         return path
     }
 
+    static let maxQueryLength = 100
+
+    /// 去首尾空白、合并连续空白；空串或超长返回 nil
+    static func normalizedQuery(_ query: String) -> String? {
+        let q = query.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !q.isEmpty, q.count <= maxQueryLength else { return nil }
+        return q
+    }
+
+    static func searchPath(query: String, sort: FeedSort, page: Int) throws -> String {
+        guard page >= 1, let q = normalizedQuery(query) else { throw SiteError.badPath }
+        var comps = URLComponents()
+        comps.path = "/search"
+        comps.queryItems = [URLQueryItem(name: "q", value: q), URLQueryItem(name: "page", value: String(page))]
+            + (sort == .postTime ? [URLQueryItem(name: "sortBy", value: "postTime")] : [])
+        // URLComponents 不编码 & + = 之类，搜索词里出现会被当成参数分隔
+        comps.percentEncodedQuery = comps.percentEncodedQuery?
+            .replacingOccurrences(of: "+", with: "%2B")
+        guard let path = comps.string else { throw SiteError.badPath }
+        return path
+    }
+
     static func postPath(id: Int, page: Int) throws -> String {
         guard id > 0, page >= 1 else { throw SiteError.badPath }
         return "/post-\(id)-\(page)"
@@ -61,7 +92,14 @@ final class SiteClient {
     static func invalidation(for action: WriteAction) -> @Sendable (String) -> Bool {
         switch action {
         case .reply(let postId):
-            return { $0.hasPrefix("post:\(postId):") || $0.hasPrefix("feed:") || $0.hasPrefix("notif:") || $0 == "unread" }
+            return { $0.hasPrefix("post:\(postId):") || $0.hasPrefix("feed:") || $0.hasPrefix("search:")
+                || $0.hasPrefix("user:") || $0.hasPrefix("notif:") || $0 == "unread" }
+        case .vote(let postId), .collect(let postId):
+            return { $0.hasPrefix("post:\(postId):") }
+        case .newDiscussion:
+            return { $0.hasPrefix("feed:") || $0.hasPrefix("search:") || $0.hasPrefix("user:") }
+        case .follow(let uid):
+            return { $0 == "user:\(uid):info" }
         case .markViewed(let kind):
             return { $0 == "notif:\(kind.rawValue)" || $0 == "unread" }
         case .sendMessage(let uid):
@@ -73,9 +111,18 @@ final class SiteClient {
 
     // MARK: - 读
 
-    func feed(category: String, sort: FeedSort, page: Int, force: Bool = false) async throws -> FeedPage {
-        let path = try Self.feedPath(category: category, sort: sort, page: page)
-        return try await cache.value("feed:\(category):\(sort.rawValue):\(page)", force: force) { [transport] in
+    /// query 非空时是搜索；搜索和普通列表用不同的缓存前缀，不会互相命中
+    func feed(category: String, sort: FeedSort, page: Int, query: String? = nil, force: Bool = false) async throws -> FeedPage {
+        let path: String
+        let key: String
+        if let query {
+            path = try Self.searchPath(query: query, sort: sort, page: page)
+            key = "search:\(Self.normalizedQuery(query) ?? ""):\(sort.rawValue):\(page)"
+        } else {
+            path = try Self.feedPath(category: category, sort: sort, page: page)
+            key = "feed:\(category):\(sort.rawValue):\(page)"
+        }
+        return try await cache.value(key, force: force) { [transport] in
             let raw = try await transport.http(path, method: "GET", body: nil, headers: [:])
             return try await transport.parseFeed(raw.text)
         }
@@ -122,7 +169,78 @@ final class SiteClient {
         return try await getJSON("/api/notification/message/with/\(uid)")
     }
 
+    func userInfo(uid: Int) async throws -> UserProfile {
+        guard uid > 0 else { throw SiteError.badPath }
+        return try await cache.value("user:\(uid):info") { [self] in
+            let envelope: UserProfileEnvelope = try await getJSON("/api/account/getInfo/\(uid)")
+            return envelope.detail
+        }
+    }
+
+    func userDiscussions(uid: Int, page: Int) async throws -> [UserDiscussion] {
+        guard uid > 0, page >= 1 else { throw SiteError.badPath }
+        return try await cache.value("user:\(uid):posts:\(page)") { [self] in
+            let list: UserDiscussionList = try await getJSON("/api/content/list-discussions?uid=\(uid)&page=\(page)")
+            return list.discussions
+        }
+    }
+
+    func userComments(uid: Int, page: Int) async throws -> [UserComment] {
+        guard uid > 0, page >= 1 else { throw SiteError.badPath }
+        return try await cache.value("user:\(uid):comments:\(page)") { [self] in
+            let list: UserCommentList = try await getJSON("/api/content/list-comments?uid=\(uid)&page=\(page)")
+            return list.comments
+        }
+    }
+
+    /// 今日免费投喂额度：不走缓存（额度随时会变）
+    func freeLikeQuota() async throws -> FreeLikeQuota {
+        let raw = try await transport.http("/api/progress/today?scope=freelike", method: "GET", body: nil, headers: [:])
+        guard let quota = try? JSONDecoder().decode(FreeLikeQuota.self, from: Data(raw.text.utf8)) else {
+            throw SiteError.structureChanged
+        }
+        return quota
+    }
+
     // MARK: - 写
+
+    /// 点赞 / 投喂；返回操作后的计数（站点没给就是 nil）
+    func vote(_ kind: VoteKind, commentId: Int, postId: Int) async throws -> Int? {
+        guard commentId > 0, postId > 0 else { throw SiteError.badPath }
+        let result: VoteResult = try await postJSON("/api/statistics/\(kind.rawValue)",
+                                                    body: ["commentId": commentId, "action": "add"],
+                                                    invalidating: .vote(postId: postId))
+        return result.current
+    }
+
+    /// 收藏 / 取消收藏；返回站点确认后的状态
+    func setCollected(_ collected: Bool, postId: Int) async throws -> Bool {
+        guard postId > 0 else { throw SiteError.badPath }
+        let result: ActionResult = try await postJSON("/api/statistics/collection",
+                                                      body: ["postId": postId, "action": collected ? "add" : "remove"],
+                                                      invalidating: .collect(postId: postId))
+        switch result.message {
+        case "added": return true
+        case "removed": return false
+        default: return collected
+        }
+    }
+
+    /// 发新帖；返回新帖 id（站点没给就是 nil）
+    func newDiscussion(title: String, category: String, content: String) async throws -> Int? {
+        guard category.wholeMatch(of: Self.categoryPattern) != nil else { throw SiteError.badPath }
+        let result: NewPostResult = try await postJSON("/api/content/new-discussion",
+                                                       body: ["title": title, "category": category, "content": content,
+                                                              "mode": "new-discussion", "rank": 0],
+                                                       invalidating: .newDiscussion)
+        return result.postId
+    }
+
+    func setFollowing(_ follow: Bool, uid: Int) async throws {
+        guard uid > 0 else { throw SiteError.badPath }
+        let _: ActionResult = try await postJSON(follow ? "/api/fans/add" : "/api/fans/del",
+                                                 body: ["followed_member_id": uid], invalidating: .follow(uid: uid))
+    }
 
     func reply(postId: Int, content: String) async throws {
         guard postId > 0 else { throw SiteError.badPath }
@@ -173,10 +291,15 @@ final class SiteClient {
     }
 
     private func postJSON(_ path: String, body: [String: Any]?, invalidating action: WriteAction) async throws {
+        let _: ActionResult = try await postJSON(path, body: body, invalidating: action)
+    }
+
+    private func postJSON<T: Decodable>(_ path: String, body: [String: Any]?, invalidating action: WriteAction) async throws -> T {
         let data = try body.map { try JSONSerialization.data(withJSONObject: $0) }
         let raw = try await transport.http(path, method: "POST", body: data, headers: ["csrf-token": Self.csrfToken()])
-        let _: ActionResult = try Self.decodeAPI(raw.text)
+        let result: T = try Self.decodeAPI(raw.text)
         cache.invalidate(where: Self.invalidation(for: action))
+        return result
     }
 
     /// 站点前端也是随机生成 16 位字母数字（NS Connect 注释证实，Task 13 手动核对是否被接受）

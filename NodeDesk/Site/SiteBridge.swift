@@ -145,6 +145,8 @@ final class SiteBridge: NSObject, ObservableObject, SiteTransport {
         // 等待期间可能已经退出登录：登记在途、执行脚本之前同步再核对一次（R9）
         guard state.accepting, epoch.map({ $0 == self.epoch }) ?? true else { throw SiteError.cancelled }
         guard state.isReady else { throw SiteError.bridgeUnavailable }
+        // 等待期间调用方已取消（如切帖取消了还在排队的写请求）：不发出
+        try Task.checkCancellation()
         let id = UUID()
         do {
             return try await withTaskCancellationHandler {

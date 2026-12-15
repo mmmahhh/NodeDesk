@@ -135,12 +135,14 @@
         createdISO: c.time?.createdDate || null, createdText: c.time?.createdDateRel || '',
         markdown: c.markdown || '', html: body ?? '',
         upvotes: c.upvoteCount || 0, likes: c.likeCount || 0, blocked: !!c.blocked,
+        upvoted: !!c.upvoted, liked: !!c.liked,
       };
     });
     return {
       postId: p.postId, title: p.title, category: p.category ?? null, categoryWord: p.categoryWord ?? null,
       page: p.postPage || 1, pageCount: Math.max(1, p.postPageCount || 1), perPage: cfg.commmentPerPage || 10,
       views: num(p.views), locked: !!p.locked, op: { uid: p.op.uid, name: p.op.name },
+      collected: !!p.collected, collectionCount: num(p.collectionCount),
       comments, user: normalizeUser(cfg.user),
     };
   }

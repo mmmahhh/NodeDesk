@@ -84,6 +84,25 @@ import Foundation
         #expect(post.comments.allSatisfy { !$0.html.isEmpty })
     }
 
+    @Test func postParsesVoteAndCollectState() async throws {
+        let r = try await runner()
+        let html = try Fixture.text("post-multipage.html")
+        // 把样本的配置改成「已收藏、第一层已赞已投喂」后重新编码
+        let post: PostPage = try await r.call("""
+            const re = /(<script id="temp-script" type="application\\/json">)([^<]+)(<\\/script>)/;
+            const m = re.exec(html);
+            const cfg = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(m[2].trim()), c => c.charCodeAt(0))));
+            cfg.postData.collected = true; cfg.postData.collectionCount = 5;
+            Object.assign(cfg.postData.comments[0], { upvoted: true, liked: true, upvoteCount: 2, likeCount: 3 });
+            const b64 = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(cfg))));
+            return JSON.stringify(NodeDesk.parsePost(html.replace(re, m[1] + b64 + m[3]), postId));
+            """, args: ["html": html, "postId": 1130443])
+        #expect(post.collected && post.collectionCount == 5)
+        let c = post.comments[0]
+        #expect(c.upvoted && c.liked && c.upvotes == 2 && c.likes == 3)
+        #expect(post.comments.dropFirst().allSatisfy { !$0.upvoted && !$0.liked })
+    }
+
     @Test func postIdMismatchThrows() async throws {
         let r = try await runner()
         let msg = await r.error("return NodeDesk.parsePost(html, 1);", args: ["html": try Fixture.text("post-multipage.html")])

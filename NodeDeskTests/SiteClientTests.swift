@@ -134,4 +134,83 @@ final class FakeTransport: SiteTransport {
         #expect(token.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) })
         #expect(SiteClient.csrfToken() != token)
     }
+
+    @Test func searchPathsEncodeQuery() throws {
+        #expect(try SiteClient.searchPath(query: "vps", sort: .reply, page: 1) == "/search?q=vps&page=1")
+        #expect(try SiteClient.searchPath(query: "a&b=c+d", sort: .postTime, page: 2)
+                == "/search?q=a%26b%3Dc%2Bd&page=2&sortBy=postTime")
+        let zh = try SiteClient.searchPath(query: " 甲骨文  优惠 ", sort: .reply, page: 1)
+        #expect(zh == "/search?q=%E7%94%B2%E9%AA%A8%E6%96%87%20%E4%BC%98%E6%83%A0&page=1")
+        for bad in ["", "   ", String(repeating: "x", count: 101)] {
+            #expect(throws: SiteError.badPath) { try SiteClient.searchPath(query: bad, sort: .reply, page: 1) }
+        }
+        #expect(throws: SiteError.badPath) { try SiteClient.searchPath(query: "x", sort: .reply, page: 0) }
+    }
+
+    @Test func searchAndFeedCachesAreIsolated() async throws {
+        let t = FakeTransport()
+        let client = SiteClient(transport: t)
+        _ = try await client.feed(category: "all", sort: .reply, page: 1)
+        _ = try await client.feed(category: "all", sort: .reply, page: 1, query: "a")
+        _ = try await client.feed(category: "all", sort: .reply, page: 1, query: "b")
+        _ = try await client.feed(category: "all", sort: .reply, page: 1, query: " a ")   // 规范化后命中 a 的缓存
+        _ = try await client.feed(category: "all", sort: .reply, page: 1)
+        #expect(t.calls.map(\.path) == ["/", "/search?q=a&page=1", "/search?q=b&page=1"])
+        async let x = client.feed(category: "all", sort: .reply, page: 2, query: "a")
+        async let y = client.feed(category: "all", sort: .reply, page: 2, query: "b")
+        _ = try await (x, y)
+        #expect(t.calls.count == 5)
+    }
+
+    @Test func newWriteInvalidations() {
+        let reply = SiteClient.invalidation(for: .reply(postId: 5))
+        #expect(reply("search:vps:reply:1") && reply("user:9:comments:1"))
+        let vote = SiteClient.invalidation(for: .vote(postId: 5))
+        #expect(vote("post:5:2") && !vote("post:50:1") && !vote("feed:all:reply:1"))
+        let post = SiteClient.invalidation(for: .newDiscussion)
+        #expect(post("feed:tech:reply:2") && post("search:a:reply:1") && post("user:3:posts:1") && !post("post:1:1"))
+        let follow = SiteClient.invalidation(for: .follow(uid: 7))
+        #expect(follow("user:7:info") && !follow("user:70:info") && !follow("user:7:posts:1"))
+    }
+
+    @Test func writeBodies() async throws {
+        let t = FakeTransport()
+        let client = SiteClient(transport: t)
+        t.responses["/api/statistics/upvote"] = #"{"success":true,"current":4}"#
+        t.responses["/api/statistics/collection"] = #"{"success":true,"message":"removed"}"#
+        t.responses["/api/content/new-discussion"] = #"{"success":true,"postId":123}"#
+        #expect(try await client.vote(.upvote, commentId: 11, postId: 5) == 4)
+        #expect(try await client.vote(.like, commentId: 11, postId: 5) == nil)
+        #expect(try await client.setCollected(false, postId: 5) == false)
+        #expect(try await client.newDiscussion(title: "t", category: "tech", content: "c") == 123)
+        try await client.setFollowing(true, uid: 7)
+        try await client.setFollowing(false, uid: 7)
+        #expect(t.calls.map(\.path) == ["/api/statistics/upvote", "/api/statistics/like", "/api/statistics/collection",
+                                         "/api/content/new-discussion", "/api/fans/add", "/api/fans/del"])
+        #expect(t.calls.allSatisfy { $0.method == "POST" && $0.csrf?.count == 16 })
+        func body(_ i: Int) -> [String: AnyHashable] {
+            try! JSONSerialization.jsonObject(with: Data(t.calls[i].body!.utf8)) as! [String: AnyHashable]
+        }
+        #expect(body(0) == ["commentId": 11, "action": "add"])
+        #expect(body(2) == ["postId": 5, "action": "remove"])
+        #expect(body(3) == ["title": "t", "category": "tech", "content": "c", "mode": "new-discussion", "rank": 0])
+        #expect(body(4) == ["followed_member_id": 7])
+        await #expect(throws: SiteError.badPath) { _ = try await client.newDiscussion(title: "t", category: "../x", content: "c") }
+    }
+
+    @Test func userAndQuotaReadsDecode() async throws {
+        let t = FakeTransport()
+        let client = SiteClient(transport: t)
+        t.responses["/api/account/getInfo/1"] = #"{"success":true,"detail":{"member_id":1,"member_name":"Lloyd","rank":6,"coin":8512,"stardust":21,"bio":"b","created_at":"2022-11-23T17:11:12.000Z","nPost":26,"nComment":90,"follows":0,"fans":85,"roles":[{"id":1,"name":"creater","display_text":"服主"}]}}"#
+        t.responses["/api/content/list-discussions?uid=1&page=2"] = #"{"success":true,"discussions":[{"rank":0,"title":"t","post_id":619803}]}"#
+        t.responses["/api/content/list-comments?uid=1&page=1"] = #"{"success":true,"comments":[{"floor_id":3,"post_id":9,"rank":0,"text":"x","title":"t"}]}"#
+        t.responses["/api/progress/today?scope=freelike"] = #"{"maxFreeLike":3,"freeLikeUsed":1}"#
+        let info = try await client.userInfo(uid: 1)
+        #expect(info.member_name == "Lloyd" && info.fans == 85 && info.roles?.first?.display_text == "服主")
+        #expect(try await client.userDiscussions(uid: 1, page: 2).map(\.post_id) == [619803])
+        #expect(try await client.userComments(uid: 1, page: 1).first?.floor_id == 3)
+        #expect(try await client.freeLikeQuota().remaining == 2)
+        _ = try await client.freeLikeQuota()
+        #expect(t.calls.filter { $0.path.hasPrefix("/api/progress") }.count == 2)   // 额度不缓存
+    }
 }

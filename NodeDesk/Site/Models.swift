@@ -68,6 +68,8 @@ struct PostPage: Decodable, Sendable, Hashable {
     let op: Op
     let comments: [Comment]
     let user: CurrentUser?
+    var collected = false
+    var collectionCount = 0
 }
 
 struct Comment: Decodable, Sendable, Hashable, Identifiable {
@@ -81,9 +83,11 @@ struct Comment: Decodable, Sendable, Hashable, Identifiable {
     let markdown: String
     /// 已在 nodedesk.js 里按白名单清洗过
     let html: String
-    let upvotes: Int
-    let likes: Int
+    var upvotes: Int
+    var likes: Int
     let blocked: Bool
+    var upvoted = false
+    var liked = false
 
     var id: Int { commentId }
 }
@@ -265,6 +269,65 @@ struct ActionResult: Decodable, Sendable {
     let success: Bool
     let message: String?
 }
+
+/// 点赞 / 投喂的返回：current 是操作后的计数
+struct VoteResult: Decodable, Sendable {
+    let current: Int?
+}
+
+/// 今日免费投喂额度（该接口不一定带 success 外层，单独宽松解码）
+struct FreeLikeQuota: Decodable, Sendable, Equatable {
+    let maxFreeLike: Int
+    let freeLikeUsed: Int
+    var remaining: Int { max(maxFreeLike - freeLikeUsed, 0) }
+}
+
+/// 发帖返回；站点是否带 postId 未实测，宽松解码
+struct NewPostResult: Decodable, Sendable {
+    let postId: Int?
+}
+
+struct UserProfile: Decodable, Sendable, Hashable {
+    struct Role: Decodable, Sendable, Hashable {
+        let display_text: String
+    }
+    let member_id: Int
+    let member_name: String
+    let rank: Int?
+    let coin: Int?
+    let stardust: Int?
+    let bio: String?
+    let created_at: String?
+    let nPost: Int?
+    let nComment: Int?
+    let follows: Int?
+    let fans: Int?
+    let roles: [Role]?
+    /// 登录后网页用 user.followed 判断是否已关注；字段来源未实测
+    let followed: Bool?
+}
+
+struct UserProfileEnvelope: Decodable, Sendable {
+    let detail: UserProfile
+}
+
+struct UserDiscussion: Decodable, Sendable, Hashable, Identifiable {
+    let post_id: Int
+    let title: String
+    let rank: Int?
+    var id: Int { post_id }
+}
+
+struct UserComment: Decodable, Sendable, Hashable, Identifiable {
+    let post_id: Int
+    let floor_id: Int
+    let title: String
+    let text: String
+    var id: String { "\(post_id)#\(floor_id)" }
+}
+
+struct UserDiscussionList: Decodable, Sendable { let discussions: [UserDiscussion] }
+struct UserCommentList: Decodable, Sendable { let comments: [UserComment] }
 
 // MARK: - HTTP 层（nodedesk.js request 的返回）
 

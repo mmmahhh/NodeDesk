@@ -12,10 +12,12 @@ func feedItem(_ id: Int, comments: Int = 0) -> FeedItem {
 final class FakeFeedSource: FeedSource {
     struct Request: Equatable { let category: String; let sort: FeedSort; let page: Int; let force: Bool }
     var requests: [Request] = []
+    var queries: [String?] = []
     private var pending: [CheckedContinuation<FeedPage, Error>] = []
 
-    func feed(category: String, sort: FeedSort, page: Int, force: Bool) async throws -> FeedPage {
+    func feed(category: String, sort: FeedSort, page: Int, query: String?, force: Bool) async throws -> FeedPage {
         requests.append(.init(category: category, sort: sort, page: page, force: force))
+        queries.append(query)
         return try await withCheckedThrowingContinuation { pending.append($0) }
     }
 
@@ -150,6 +152,43 @@ final class FakeFeedSource: FeedSource {
         let count = src.requests.count
         model.loadMore()
         #expect(src.requests.count == count)
+    }
+
+    @Test func searchThenClearReturnsToChannel() async {
+        let src = FakeFeedSource()
+        let model = FeedModel(source: src, defaults: defaults)
+        model.select(category: "tech")
+        await yieldUntil { src.waiting == 1 }
+        src.complete(ids: [1])
+        await settle(model)
+        #expect(model.search("  vps   优惠 "))
+        await yieldUntil { src.waiting == 1 }
+        #expect(model.query == "vps 优惠")
+        #expect(src.queries.last == "vps 优惠")
+        src.complete(ids: [9])
+        await settle(model)
+        #expect(model.items.map(\.postId) == [9])
+        #expect(!model.search(String(repeating: "a", count: 101)))   // 超长拒绝，保持原搜索
+        #expect(model.query == "vps 优惠")
+        model.search("")
+        await yieldUntil { src.waiting == 1 }
+        #expect(model.query == nil)
+        #expect(src.queries.last == .some(nil))
+        #expect(src.requests.last?.category == "tech")
+    }
+
+    @Test func switchingSearchDropsStaleResult() async {
+        let src = FakeFeedSource()
+        let model = FeedModel(source: src, defaults: defaults)
+        model.search("a")
+        await yieldUntil { src.waiting == 1 }
+        model.search("b")
+        await yieldUntil { src.waiting == 2 }
+        src.complete(1, ids: [2])
+        await settle(model)
+        src.complete(0, ids: [1])                 // 旧搜索晚到
+        for _ in 0..<20 { await Task.yield() }
+        #expect(model.items.map(\.postId) == [2])
     }
 
     @Test func sortIsPersisted() async {

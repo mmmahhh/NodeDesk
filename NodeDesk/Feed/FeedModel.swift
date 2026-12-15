@@ -2,7 +2,7 @@ import Foundation
 
 @MainActor
 protocol FeedSource: AnyObject {
-    func feed(category: String, sort: FeedSort, page: Int, force: Bool) async throws -> FeedPage
+    func feed(category: String, sort: FeedSort, page: Int, query: String?, force: Bool) async throws -> FeedPage
 }
 
 extension SiteClient: FeedSource {}
@@ -20,6 +20,8 @@ final class FeedModel: ObservableObject {
     @Published private(set) var items: [FeedItem] = []
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var category = "all"
+    /// 非 nil 时列表是搜索结果（已规范化）
+    @Published private(set) var query: String?
     @Published private(set) var sort: FeedSort
     @Published private(set) var readLog: ReadLog
     private(set) var nextPage = 1
@@ -42,7 +44,24 @@ final class FeedModel: ObservableObject {
 
     func select(category: String) {
         self.category = category
+        query = nil
         reload()
+    }
+
+    /// 搜索；空串回到原频道。无效（超长）返回 false
+    @discardableResult
+    func search(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            guard query != nil else { return true }
+            query = nil
+            reload()
+            return true
+        }
+        guard let q = SiteClient.normalizedQuery(trimmed) else { return false }
+        query = q
+        reload()
+        return true
     }
 
     func setSort(_ sort: FeedSort) {
@@ -95,10 +114,10 @@ final class FeedModel: ObservableObject {
         task?.cancel()
         phase = page == 1 ? .loading : .loadingMore
         lastFailed = nil
-        let category = category, sort = sort
+        let category = category, sort = sort, query = query
         task = Task { [weak self, source] in
             do {
-                let result = try await source.feed(category: category, sort: sort, page: page, force: force)
+                let result = try await source.feed(category: category, sort: sort, page: page, query: query, force: force)
                 guard let self, token == self.loadToken else { return }
                 self.apply(result, page: page)
             } catch {
