@@ -167,17 +167,12 @@ schemes:
 - [ ] 验证：`$BUILD` 输出 `BUILD SUCCEEDED`。
 - [ ] 提交：`chore: scaffold NodeDesk project`
 
-### Task 2：真实样本
+### Task 2：样本
 
-**文件：** `NodeDeskTests/Fixtures/home.html`、`category-tech.html`、`post-multipage.html`、`README.md`
+**文件：** `NodeDeskTests/Fixtures/`
 
-- [ ] 执行者用浏览器窗格（未登录状态）打开 www.nodeseek.com，在页面里 `fetch` 以下三页的原始 HTML：`/`、`/categories/tech`、一个至少 3 页评论的帖子的第 2 页。
-- [ ] 裁剪：
-  - 列表页保留 `<head>` 和 `temp-script`、前 5 个 `li.post-list-item`（含置顶）、轮播 `ul.topic-carousel-panel`、分页条，删掉统计脚本和其它外链脚本；
-  - 帖子页保留 `temp-script` 和全部 `.content-item`。
-  - 未登录页面里没有个人信息，公开用户名和帖子内容照原样保留。
-- [ ] `README.md` 记下每个文件的抓取日期和来源 URL。
-- [ ] 另外手写三个边界样本：
+- [x] 真实样本已由 Claude 抓取提交：`home.html`（1 置顶 + 2 普通 + 分页，maxPage 100）、`post-multipage.html`（postId 1130443，第 2/3 页，11–14 楼），来源见 `Fixtures/README.md`。版块页结构与首页相同，未单独抓取，ParserTests 里的版块断言改用 home.html 各条目的 `categoryKey`（dev / daily / trade）。
+- [ ] 执行者手写边界样本：
   - `feed-empty.html`：有 `ul.post-list`（无条目）和合法的 `temp-script`（从 home.html 复制），这是合法的空页面；
   - `item-changed.html`：容器和 `temp-script` 都在，但条目里没有 `.post-title a` 和 `.info-author`，应抛 `STRUCTURE`；
   - `structure-changed.html`：普通 HTML，没有 `post-list`，也没有 `temp-script`；
@@ -217,7 +212,7 @@ schemes:
     - `home.html` 解析出的条数等于样本里非轮播 `li` 的条数；置顶排在最前；
     - 第一条的 `postId/title/authorUid/views/comments/categoryKey/lastActiveISO` 与样本完全一致（具体值写进断言）；
     - `maxPage` 正确；`config.allCategory` 不为空；
-    - `category-tech.html` 的 `categoryKey` 都是 `tech`；
+    - 三条的 `categoryKey` 依次为 `dev`、`daily`、`trade`；
     - `post-multipage.html` 的 `page/pageCount/perPage/postId` 正确，每层 `html` 都不为空，且等于对应 `article.post-content` 清洗后的结果；
     - `feed-empty.html` 返回空列表，不报错；`item-changed.html` 抛 `STRUCTURE`；
     - `structure-changed.html` 交给 `parseFeed` 和 `parsePost` 都抛 `STRUCTURE`；
