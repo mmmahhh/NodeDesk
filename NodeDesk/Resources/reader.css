@@ -1,0 +1,58 @@
+:root {
+  --bg: #ffffff;
+  --fg: #111318;
+  --accent: #2f5bea;
+  --muted: rgba(17, 19, 24, 0.55);
+  --line: rgba(17, 19, 24, 0.1);
+  --code-bg: rgba(17, 19, 24, 0.05);
+  color-scheme: light;
+}
+html.dark {
+  --bg: #16181e;
+  --fg: #eef0f5;
+  --accent: #6e8efb;
+  --muted: rgba(238, 240, 245, 0.55);
+  --line: rgba(238, 240, 245, 0.12);
+  --code-bg: rgba(238, 240, 245, 0.07);
+  color-scheme: dark;
+}
+html, body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+}
+body {
+  font: 15px/1.7 -apple-system, "PingFang SC", sans-serif;
+  padding: 16px 24px 32px;
+  word-wrap: break-word;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+.post-head { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.post-head .category { color: var(--accent); font-size: 12px; }
+.post-head h1 { font-size: 20px; line-height: 1.4; margin: 4px 0 6px; }
+.post-head .op-info { color: var(--muted); font-size: 13px; }
+
+.floor { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.floor .meta { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.floor .avatar { width: 28px; height: 28px; border-radius: 50%; }
+.floor .name { color: var(--fg); font-weight: 600; }
+.floor .op-badge { color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 0 4px; font-size: 11px; line-height: 1.5; }
+.floor .floor-no { margin-left: auto; }
+.floor .actions { display: flex; gap: 16px; font-size: 13px; }
+
+.post-content img { max-width: 100%; height: auto; }
+.post-content img.sticker { height: 88px; width: auto; }
+.post-content blockquote { margin: 8px 0; padding: 0 12px; border-left: 3px solid var(--line); color: var(--muted); }
+.post-content code, .post-content pre {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 13px;
+  background: var(--code-bg);
+  border-radius: 4px;
+}
+.post-content code { padding: 1px 4px; }
+.post-content pre { padding: 10px 12px; overflow-x: auto; white-space: pre; }
+.post-content pre code { padding: 0; background: none; }
+.post-content table { border-collapse: collapse; display: block; overflow-x: auto; }
+.post-content th, .post-content td { border: 1px solid var(--line); padding: 4px 8px; }
