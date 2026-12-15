@@ -40,6 +40,9 @@ func withDeadline<T: Sendable>(_ timeout: Duration = .seconds(10), _ op: @escapi
     }
 }
 
+/// WebKit 返回的 Any 不是 Sendable；测试里全在 MainActor 上，装箱跨过 withDeadline
+struct UncheckedBox<T>: @unchecked Sendable { let value: T }
+
 /// continuation 只 resume 一次
 @MainActor
 final class Once<T: Sendable> {
@@ -126,12 +129,16 @@ final class JSRunner: NSObject, WKNavigationDelegate {
 
     /// 期望 JS 抛错，返回错误消息
     func error(_ body: String, args: [String: Any] = [:]) async -> String? {
-        do {
-            _ = try await webView.callAsyncJavaScript(body, arguments: args, in: nil, contentWorld: .defaultClient)
-            return nil
-        } catch {
-            let ns = error as NSError
-            return (ns.userInfo["WKJavaScriptExceptionMessage"] as? String) ?? ns.localizedDescription
+        let box = UncheckedBox(value: args)
+        let result = try? await withDeadline(Self.timeout) { [webView] () -> String? in
+            do {
+                _ = try await webView.callAsyncJavaScript(body, arguments: box.value, in: nil, contentWorld: .defaultClient)
+                return nil
+            } catch {
+                let ns = error as NSError
+                return (ns.userInfo["WKJavaScriptExceptionMessage"] as? String) ?? ns.localizedDescription
+            }
         }
+        return result ?? "timeout"
     }
 }

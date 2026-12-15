@@ -45,7 +45,8 @@ struct ContentView: View {
             LoginSheet(onPageFinished: { Task { await app.loginPageFinished() } },
                        onCancel: { app.showLogin = false })
         }
-        .task { app.start() }
+        // 单元测试以 App 为宿主：不联网、不读登录状态
+        .task { if !AppModel.isRunningTests { app.start() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             app.appBecameActive()
         }

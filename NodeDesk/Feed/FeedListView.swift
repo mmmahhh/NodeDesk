@@ -36,7 +36,7 @@ struct FeedListView: View {
 
     private var selectionBinding: Binding<Int?> {
         Binding(get: { app.detail == .post ? reader.postId : nil },
-                set: { if let id = $0, id != reader.postId { app.openPost(id) } })
+                set: { if let id = $0, !(app.detail == .post && id == reader.postId) { app.openPost(id) } })
     }
 
     @ViewBuilder private var footer: some View {

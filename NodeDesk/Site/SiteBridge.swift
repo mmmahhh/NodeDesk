@@ -78,12 +78,14 @@ final class SiteBridge: NSObject, ObservableObject, SiteTransport {
             guard epoch == self.epoch else { throw SiteError.cancelled }
             let raw: HTTPRaw
             do {
-                raw = try await performOnce(path, method: method, body: body, headers: headers)
+                raw = try await performOnce(path, method: method, body: body, headers: headers, epoch: epoch)
             } catch SiteError.bridgeUnavailable where isRead && attempt == 1 {
                 // R7：读请求在网页视图恢复后重试一次；写请求不重试
                 try await waitUntilReady()
                 continue
             }
+            // 结果晚于退出登录才到：丢弃
+            guard epoch == self.epoch else { throw SiteError.cancelled }
             switch raw.classify() {
             case .ok:
                 return raw
@@ -116,7 +118,7 @@ final class SiteBridge: NSObject, ObservableObject, SiteTransport {
 
     // MARK: - 请求执行
 
-    private func performOnce(_ path: String, method: String, body: Data?, headers: [String: String]) async throws -> HTTPRaw {
+    private func performOnce(_ path: String, method: String, body: Data?, headers: [String: String], epoch: Int) async throws -> HTTPRaw {
         guard state.accepting else { throw SiteError.cancelled }
         let permit: Permit
         do {
@@ -134,12 +136,15 @@ final class SiteBridge: NSObject, ObservableObject, SiteTransport {
             "body": body.map { String(decoding: $0, as: UTF8.self) } ?? NSNull(),
             "headers": headers,
         ]
-        return try decode(try await evaluate(BridgeScripts.http, args: args, abortRequestID: requestID))
+        return try decode(try await evaluate(BridgeScripts.http, args: args, abortRequestID: requestID, epoch: epoch))
     }
 
     /// 执行常量脚本，返回 JSON 字符串。绑定当前导航代次（R7），可取消（R8）。
-    private func evaluate(_ script: String, args: [String: Any], abortRequestID: String? = nil) async throws -> String {
+    private func evaluate(_ script: String, args: [String: Any], abortRequestID: String? = nil, epoch: Int? = nil) async throws -> String {
         try await waitUntilReady()
+        // 等待期间可能已经退出登录：登记在途、执行脚本之前同步再核对一次（R9）
+        guard state.accepting, epoch.map({ $0 == self.epoch }) ?? true else { throw SiteError.cancelled }
+        guard state.isReady else { throw SiteError.bridgeUnavailable }
         let id = UUID()
         do {
             return try await withTaskCancellationHandler {

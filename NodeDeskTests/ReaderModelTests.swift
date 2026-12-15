@@ -28,10 +28,16 @@ final class FakePostSource: PostSource {
 
     func post(id: Int, page: Int, force: Bool) async throws -> PostPage {
         requests.append(.init(id: id, page: page, force: force))
-        return try await withCheckedThrowingContinuation { pending.append($0) }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { pending.append($0) }
+        } onCancel: {
+            Task { @MainActor in self.cancelledReads += 1 }
+        }
     }
 
     var replyGate: Gate?
+    /// 被取消的读取次数（切换帖子应取消旧请求）
+    var cancelledReads = 0
 
     func reply(postId: Int, content: String) async throws {
         if let replyGate { try await replyGate.wait() }
@@ -168,6 +174,31 @@ func floors(page: Int, perPage: Int = 10, upTo last: Int = .max) -> [Comment] {
         src.complete(postPage(5, page: 1, pageCount: 1, comments: floors(page: 1, upTo: 3)))
         try await replying.value
         #expect(model.drafts[5] == "second")
+    }
+
+    @Test func lateTargetPageOfOldPostDoesNotScrollNewPost() async {
+        let src = FakePostSource()
+        let model = ReaderModel(source: src)
+        model.open(postId: 5, floor: 35)
+        await yieldUntil { src.waiting == 1 }
+        src.complete(postPage(5, page: 1, pageCount: 4, perPage: 15, comments: floors(page: 1, perPage: 15)))
+        await yieldUntil { src.waiting == 1 }                 // 帖子 5 的第 3 页在途
+        model.open(postId: 6)
+        await yieldUntil { src.waiting == 2 }
+        src.complete(postPage(5, page: 3, pageCount: 4, perPage: 15, comments: floors(page: 3, perPage: 15)), at: 0)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(model.scrollTarget == nil)
+        #expect(model.postId == 6)
+    }
+
+    @Test func switchingPostCancelsOldRead() async {
+        let src = FakePostSource()
+        let model = ReaderModel(source: src)
+        model.open(postId: 5)
+        await yieldUntil { src.waiting == 1 }
+        model.open(postId: 6)
+        await yieldUntil { src.cancelledReads == 1 }
+        #expect(src.cancelledReads == 1)
     }
 
     @Test func openingAnotherPostClearsScrollTarget() async {

@@ -78,6 +78,8 @@ final class AppModel: ObservableObject {
         inbox.onViewedChange = { [weak self] in self?.refreshUnread() }
     }
 
+    static let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
     var canWrite: Bool { user != nil && !isSigningOut }
 
     func categoryName(_ key: String) -> String {

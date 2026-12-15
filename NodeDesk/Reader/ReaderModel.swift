@@ -32,6 +32,8 @@ final class ReaderModel: ObservableObject {
     private(set) var pageCount = 1
     private var pageVersion: [Int: Int] = [:]
     private var loadToken = 0
+    /// 在途的加载任务：换帖子、关闭、换代次时取消，取消经缓存传到底层 fetch，不占着并发许可
+    private var loadTasks: [UUID: Task<Void, Never>] = [:]
     private var scrollSerial = 0
     private let source: PostSource
 
@@ -77,6 +79,7 @@ final class ReaderModel: ObservableObject {
     // MARK: - 操作
 
     func open(postId: Int, floor: Int? = nil, page: Int? = nil) {
+        cancelLoads()
         loadToken += 1
         let token = loadToken
         self.postId = postId
@@ -92,7 +95,7 @@ final class ReaderModel: ObservableObject {
         phase = .loading
         // 每页条数因帖子而异：只给楼层时先读第 1 页拿到 perPage，再算楼层所在页
         let target = page ?? 1
-        Task {
+        spawn {
             await self.loadPage(target, force: false, token: token)
             guard token == self.loadToken, self.phase == .ready else { return }
             if let floor, page == nil, let perPage = self.perPage {
@@ -101,11 +104,13 @@ final class ReaderModel: ObservableObject {
                     await self.loadPage(real, force: false, token: token)
                 }
             }
+            guard token == self.loadToken else { return }
             if let floor { self.scroll(to: floor) }
         }
     }
 
     func close() {
+        cancelLoads()
         loadToken += 1
         postId = nil
         info = nil
@@ -124,7 +129,7 @@ final class ReaderModel: ObservableObject {
 
     func load(page: Int) {
         let token = loadToken
-        Task { await self.loadPage(page, force: false, token: token) }
+        spawn { await self.loadPage(page, force: false, token: token) }
     }
 
     func loadNextPage() {
@@ -134,7 +139,7 @@ final class ReaderModel: ObservableObject {
     func jumpToLastPage() {
         let token = loadToken
         let last = pageCount
-        Task {
+        spawn {
             await self.loadPage(last, force: false, token: token)
             if token == self.loadToken, let floor = self.loadedPages[last]?.last?.floor { self.scroll(to: floor) }
         }
@@ -144,7 +149,7 @@ final class ReaderModel: ObservableObject {
     func refresh() {
         let pages = Set(loadedPages.keys).union(loadingPages).sorted()
         let token = newGeneration()
-        Task {
+        spawn {
             for page in pages.isEmpty ? [1] : pages {
                 await self.loadPage(page, force: true, token: token)
             }
@@ -178,8 +183,22 @@ final class ReaderModel: ObservableObject {
 
     // MARK: -
 
+    private func spawn(_ body: @escaping @MainActor () async -> Void) {
+        let id = UUID()
+        loadTasks[id] = Task {
+            await body()
+            self.loadTasks[id] = nil
+        }
+    }
+
+    private func cancelLoads() {
+        loadTasks.values.forEach { $0.cancel() }
+        loadTasks = [:]
+    }
+
     /// 同一帖子内换代次：在途的旧请求结果全部作废
     private func newGeneration() -> Int {
+        cancelLoads()
         loadToken += 1
         loadingPages = []
         return loadToken

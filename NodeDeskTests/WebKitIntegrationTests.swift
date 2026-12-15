@@ -22,7 +22,10 @@ final class ReaderPage: NSObject, WKNavigationDelegate {
     }
 
     func eval(_ body: String, args: [String: Any] = [:]) async throws -> Any? {
-        try await webView.callAsyncJavaScript(body, arguments: args, in: nil, contentWorld: .defaultClient)
+        let box = UncheckedBox(value: args)
+        return try await withDeadline { [webView] in
+            UncheckedBox(value: try await webView.callAsyncJavaScript(body, arguments: box.value, in: nil, contentWorld: .defaultClient))
+        }.value
     }
 
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
