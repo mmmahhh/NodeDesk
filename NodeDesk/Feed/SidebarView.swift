@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SidebarView: View {
     @ObservedObject var app: AppModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         List(selection: $app.selection) {
@@ -59,6 +60,15 @@ struct SidebarView: View {
     }
 
     private var footer: some View {
+        VStack(spacing: 8) {
+            SidebarSearchField(app: app, feed: app.feed)
+            account
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private var account: some View {
         HStack(spacing: 8) {
             if let user = app.user {
                 Avatar(uid: user.member_id, size: 24)
@@ -70,6 +80,10 @@ struct SidebarView: View {
                 .buttonStyle(.borderless)
             }
             Spacer()
+            Button { openWindow(id: "compose") } label: { Image(systemName: "square.and.pencil") }
+                .buttonStyle(.borderless)
+                .help("发新帖（⌘N）")
+                .accessibilityLabel("发新帖")
             Menu {
                 Picker("外观", selection: $app.appearance) {
                     ForEach(Appearance.allCases) { Text($0.title).tag($0) }
@@ -93,8 +107,44 @@ struct SidebarView: View {
             .menuIndicator(.hidden)
             .fixedSize()
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+    }
+}
+
+/// 侧栏底部的搜索框：回车搜索当前频道，清空回到频道；在收件箱里搜索会先切回帖子列表
+private struct SidebarSearchField: View {
+    @ObservedObject var app: AppModel
+    @ObservedObject var feed: FeedModel
+    @State private var text = ""
+    @State private var isInvalid = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("搜索帖子", text: $text)
+                .textFieldStyle(.plain)
+                .onSubmit(submit)
+            if !text.isEmpty {
+                Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("清除搜索")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
+        .onChange(of: text) { _, value in
+            // 清空了：回到原频道
+            if value.isEmpty, feed.query != nil { feed.search("") }
+        }
+        .onChange(of: feed.query) { _, query in if query == nil { text = "" } }
+        .alert("搜索词太长", isPresented: $isInvalid) {
+            Button("好") {}
+        } message: { Text("最多 \(SiteClient.maxQueryLength) 个字。") }
+    }
+
+    private func submit() {
+        if case .channel = app.selection {} else { app.selection = .channel(feed.category) }
+        isInvalid = !feed.search(text)
     }
 }
 

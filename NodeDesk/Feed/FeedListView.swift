@@ -1,12 +1,9 @@
 import SwiftUI
 
 struct FeedListView: View {
-    @Environment(\.openWindow) private var openWindow
     @ObservedObject var app: AppModel
     @ObservedObject var feed: FeedModel
     @ObservedObject var reader: ReaderModel
-    @State private var searchText = ""
-    @State private var isSearchInvalid = false
 
     var body: some View {
         List(selection: selectionBinding) {
@@ -35,23 +32,9 @@ struct FeedListView: View {
             .background(.bar)
         }
         .navigationTitle(feed.query.map { "搜索：\($0)" } ?? app.categoryName(feed.category))
-        .searchable(text: $searchText, placement: .toolbar, prompt: "搜索帖子")
-        .onSubmit(of: .search) {
-            isSearchInvalid = !feed.search(searchText)
-        }
-        .onChange(of: searchText) { _, text in
-            // 点了搜索框的清除按钮：回到原频道
-            if text.isEmpty, feed.query != nil { feed.search("") }
-        }
-        .onChange(of: feed.query) { _, query in if query == nil { searchText = "" } }
-        .alert("搜索词太长", isPresented: $isSearchInvalid) {
-            Button("好") {}
-        } message: { Text("最多 \(SiteClient.maxQueryLength) 个字。") }
         .navigationSubtitle(feed.items.isEmpty ? "" : "\(feed.items.count) 条")
         .toolbar {
             ToolbarItemGroup {
-                Button { openWindow(id: "compose") } label: { Label("发新帖", systemImage: "square.and.pencil") }
-                    .help("发新帖（⌘N）")
                 Button { feed.refresh() } label: { Label("刷新", systemImage: "arrow.clockwise") }
                     .disabled(feed.phase == .loading)
             }
