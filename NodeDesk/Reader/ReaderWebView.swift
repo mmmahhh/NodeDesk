@@ -50,24 +50,42 @@ struct ReaderWebView: NSViewRepresentable {
         var lastScroll: ScrollRequest?
         private var postId: Int?
         private var pendingInitialLoad = false
-        /// 重新渲染后要恢复的位置：楼层优先，否则滚动偏移
+        /// 重新渲染后要恢复的位置：指定楼层优先，否则回到渲染前视口顶部那一楼
         private var restoreFloor: Int?
-        private var restoreY: Double?
+        private var restoreAnchor: (id: String, offset: Double)?
+
+        /// 视口顶部所在楼层的 id 和它相对视口顶部的偏移
+        nonisolated static let anchorScript = """
+            for (const el of document.querySelectorAll('section.floor')) {
+              const r = el.getBoundingClientRect();
+              if (r.bottom > 0) return [el.id, r.top];
+            }
+            return null;
+            """
+        nonisolated static let restoreScript = """
+            const el = document.getElementById(id);
+            if (el) { el.scrollIntoView({block: 'start'}); window.scrollBy(0, -offset); }
+            """
 
         func render(_ html: String, postId: Int, in view: WKWebView) {
             self.html = html
+            // 读滚动位置是异步的：这期间到的滚动请求要等新文档加载完
+            pendingInitialLoad = true
             let samePost = postId == self.postId
             self.postId = postId
             guard samePost else {
-                restoreY = nil
+                restoreAnchor = nil
                 load(in: view)
                 return
             }
-            // 同一帖子加载更多页：记下滚动位置，重新渲染后恢复
-            view.callAsyncJavaScript("return window.scrollY", arguments: [:], in: nil, in: .defaultClient) { [weak self, weak view] result in
+            // 同一帖子加载更多页：记下正在看的楼层，重新渲染后回到那里（上方插入新页也不跳）
+            view.callAsyncJavaScript(Self.anchorScript, arguments: [:], in: nil, in: .defaultClient) { [weak self, weak view] result in
                 MainActor.assumeIsolated {
                     guard let self, let view else { return }
-                    self.restoreY = (try? result.get()) as? Double
+                    if let pair = (try? result.get()) as? [Any], pair.count == 2,
+                       let id = pair[0] as? String, let offset = (pair[1] as? NSNumber)?.doubleValue {
+                        self.restoreAnchor = (id, offset)
+                    }
                     self.load(in: view)
                 }
             }
@@ -91,11 +109,12 @@ struct ReaderWebView: NSViewRepresentable {
             pendingInitialLoad = false
             if let floor = restoreFloor {
                 restoreFloor = nil
-                restoreY = nil
+                restoreAnchor = nil
                 scroll(to: floor, in: webView)
-            } else if let y = restoreY {
-                restoreY = nil
-                webView.callAsyncJavaScript("window.scrollTo(0, y)", arguments: ["y": y], in: nil, in: .defaultClient, completionHandler: nil)
+            } else if let anchor = restoreAnchor {
+                restoreAnchor = nil
+                webView.callAsyncJavaScript(Self.restoreScript, arguments: ["id": anchor.id, "offset": anchor.offset],
+                                            in: nil, in: .defaultClient, completionHandler: nil)
             }
         }
 

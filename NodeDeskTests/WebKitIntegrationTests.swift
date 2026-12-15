@@ -81,6 +81,20 @@ final class ReaderPage: NSObject, WKNavigationDelegate {
         #expect(found == true)
     }
 
+    @Test func anchorFloorSurvivesRerender() async throws {
+        let page = ReaderPage()
+        let tall = "<div style=\"height:3000px\"></div>"
+        try await page.load(doc(tall, floors: [11, 12]))
+        _ = try await page.eval("document.getElementById('f12').scrollIntoView({block: 'start'})")
+        let anchor = try await page.eval(ReaderWebView.Coordinator.anchorScript) as? [Any]
+        #expect(anchor?.first as? String == "f12")
+        // 上方多出一楼后重新渲染，恢复后 f12 仍在视口顶部
+        try await page.load(doc(tall, floors: [5, 11, 12]))
+        _ = try await page.eval(ReaderWebView.Coordinator.restoreScript, args: ["id": "f12", "offset": 0])
+        let top = try await page.eval("return document.getElementById('f12').getBoundingClientRect().top") as? Double
+        #expect(abs(top ?? 999) < 2)
+    }
+
     @Test func cspBlocksInsecureImage() async throws {
         let page = ReaderPage()
         let listener = """
