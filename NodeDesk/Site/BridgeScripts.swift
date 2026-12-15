@@ -44,4 +44,11 @@ extension HTTPRaw {
         default: return .http(status)
         }
     }
+
+    /// 站点的业务错误常用非 2xx 加 JSON 正文 {success:false, message}；取出 message 给用户看
+    var siteMessage: String? {
+        guard let envelope = try? JSONDecoder().decode(APIEnvelope.self, from: Data(text.utf8)), !envelope.success,
+              let message = envelope.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty else { return nil }
+        return message
+    }
 }

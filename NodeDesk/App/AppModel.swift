@@ -9,7 +9,7 @@ enum SidebarItem: Hashable {
 }
 
 enum DetailItem: Equatable {
-    case none, post, conversation, user
+    case none, post, conversation, user, account
 }
 
 enum Appearance: String, CaseIterable, Identifiable {
@@ -47,6 +47,7 @@ final class AppModel: ObservableObject {
     let reader: ReaderModel
     let inbox: InboxModel
     let users: UserModel
+    let account: AccountModel
 
     @Published private(set) var sessionID = 0
     @Published private(set) var user: CurrentUser?
@@ -94,10 +95,12 @@ final class AppModel: ObservableObject {
         reader = ReaderModel(source: client)
         inbox = InboxModel(source: client)
         users = UserModel(source: client)
+        account = AccountModel(source: client)
         uploads = ImageUploadModel()
         compose = ComposeModel(source: client)
         appearance = UserDefaults.standard.string(forKey: Self.appearanceKey).flatMap(Appearance.init) ?? .system
         inbox.onViewedChange = { [weak self] in self?.refreshUnread() }
+        account.onCheckedIn = { [weak self] in self?.loadMyProfile() }
         compose.sessionProvider = { [weak self] in self?.sessionID ?? -1 }
         poller = UnreadPoller(
             fetch: { [client] in try await client.unreadCount() },
@@ -175,11 +178,16 @@ final class AppModel: ObservableObject {
 
     func focusSearch() { searchFocusToken += 1 }
 
+    /// 只让最新一次请求落地：签到前发出的旧请求晚回来时不会盖掉签到后的新余额
+    private var profileToken = 0
+
     func loadMyProfile() {
+        profileToken += 1
         guard let uid = user?.member_id else { myProfile = nil; return }
-        let session = sessionID
+        let session = sessionID, token = profileToken
         Task {
-            guard let p = try? await client.userInfo(uid: uid), session == sessionID, user?.member_id == uid else { return }
+            guard let p = try? await client.userInfo(uid: uid), session == sessionID, token == profileToken,
+                  user?.member_id == uid else { return }
             myProfile = p
         }
     }
@@ -199,7 +207,8 @@ final class AppModel: ObservableObject {
         uploads.cancelAll()
         compose.reset()
         poller.reset()
-        if detail == .user { detail = .none }
+        account.reset()
+        if detail == .user || detail == .account { detail = .none }
         // 访客时打开的帖子带的是访客态（未赞、未收藏）：按新会话重新打开
         if detail == .post, let id = reader.postId { reader.open(postId: id) }
         users.close()
@@ -219,6 +228,7 @@ final class AppModel: ObservableObject {
         inbox.reset()
         reader.reset()
         users.close()
+        account.reset()
         uploads.cancelAll()
         compose.reset()
         if detail != .none { detail = .none }
@@ -312,20 +322,28 @@ final class AppModel: ObservableObject {
         detail = .user
     }
 
+    func openAccount(_ tab: AccountModel.Tab) {
+        guard let uid = user?.member_id else { showLogin = true; return }
+        account.open(uid: uid, tab: tab)
+        detail = .account
+    }
+
     func closeDetail() {
         reader.close()
         users.close()
+        account.close()
         inbox.closeConversation()
         detail = .none
     }
 
     /// 讨论流里的上一篇 / 下一篇
     func adjacentPost(_ offset: Int) -> FeedItem? {
-        guard let id = reader.postId, let index = feed.items.firstIndex(where: { $0.postId == id }) else {
-            return offset > 0 ? feed.items.first : nil
+        let items = feed.visibleItems(keeping: detail == .post ? reader.postId : nil)
+        guard let id = reader.postId, let index = items.firstIndex(where: { $0.postId == id }) else {
+            return offset > 0 ? items.first : nil
         }
         let target = index + offset
-        return feed.items.indices.contains(target) ? feed.items[target] : nil
+        return items.indices.contains(target) ? items[target] : nil
     }
 
     func step(_ offset: Int) {
@@ -340,5 +358,10 @@ final class AppModel: ObservableObject {
         if detail == .post { reader.refresh() }
         if detail == .conversation, let uid = inbox.currentPeer { inbox.openConversation(with: uid) }
         if detail == .user, let uid = users.uid { users.open(uid: uid) }
+        if detail == .account, let uid = user?.member_id {
+            client.cache.invalidate(where: { $0 == "user:\(uid):info" })   // 等级进度用的鸡腿数也刷新
+            loadMyProfile()
+            account.load()
+        }
     }
 }

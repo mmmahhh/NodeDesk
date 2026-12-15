@@ -28,6 +28,7 @@ enum WriteAction: Sendable, Equatable {
     case markViewed(NotificationKind)
     case sendMessage(to: Int)
     case messagesViewed(peer: Int)
+    case checkIn(uid: Int)
 }
 
 /// 业务接口：路径构造、缓存、写后失效（Task 7）。
@@ -106,6 +107,8 @@ final class SiteClient {
             return { $0 == "dm:with:\(uid)" || $0 == "dm:list" }
         case .messagesViewed(let uid):
             return { $0 == "dm:with:\(uid)" || $0 == "dm:list" || $0 == "unread" }
+        case .checkIn(let uid):
+            return { $0 == "user:\(uid):info" }
         }
     }
 

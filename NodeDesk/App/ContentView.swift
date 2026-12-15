@@ -27,6 +27,8 @@ struct ContentView: View {
                 ConversationView(app: app, inbox: app.inbox)
             case .user:
                 UserView(app: app, model: app.users)
+            case .account:
+                AccountView(app: app, model: app.account)
             case .none:
                 ContentUnavailableView("NodeDesk", systemImage: "text.bubble",
                                        description: Text("选择一个帖子开始阅读 · J / K 切换"))

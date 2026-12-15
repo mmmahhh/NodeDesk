@@ -16,6 +16,10 @@ final class FeedModel: ObservableObject {
     }
 
     static let sortKey = "feedSort"
+    static let hideSoldKey = "feedHideSold"
+    static let unreadOnlyKey = "feedUnreadOnly"
+    /// 标题里的"已出 / 已售 / 已收……"（取自 nodeseek-modern-board）；前后要是空白、括号或首尾，"出售"之类不会命中
+    static let soldPattern = #"(?:^|[\s\[【(（])(?:已出|已售|已收|已满|满了|已结|结束|已交易|出完了?|收到了?|出掉)(?:[\s\]】)）]|$)"#
 
     @Published private(set) var items: [FeedItem] = []
     @Published private(set) var phase: Phase = .idle
@@ -24,6 +28,8 @@ final class FeedModel: ObservableObject {
     @Published private(set) var query: String?
     @Published private(set) var sort: FeedSort
     @Published private(set) var readLog: ReadLog
+    @Published var hideSold: Bool { didSet { defaults.set(hideSold, forKey: Self.hideSoldKey) } }
+    @Published var unreadOnly: Bool { didSet { defaults.set(unreadOnly, forKey: Self.unreadOnlyKey) } }
     private(set) var nextPage = 1
     private(set) var maxPage = 1
 
@@ -38,6 +44,8 @@ final class FeedModel: ObservableObject {
         self.defaults = defaults
         sort = defaults.string(forKey: Self.sortKey).flatMap(FeedSort.init) ?? .reply
         readLog = ReadLog(defaults: defaults)
+        hideSold = defaults.bool(forKey: Self.hideSoldKey)
+        unreadOnly = defaults.bool(forKey: Self.unreadOnlyKey)
     }
 
     var hasMore: Bool { nextPage <= maxPage }
@@ -101,6 +109,25 @@ final class FeedModel: ObservableObject {
 
     func markRead(_ item: FeedItem) {
         readLog.record(item.postId, comments: item.comments)
+    }
+
+    static func isSold(_ title: String) -> Bool {
+        title.range(of: soldPattern, options: .regularExpression) != nil
+    }
+
+    var isFiltering: Bool { hideSold || (unreadOnly && query == nil) }
+
+    /// 过滤后的列表。keeping：当前打开的帖子永远保留（打开就记为已读，否则会立刻从列表消失）。
+    /// 只看未读：置顶不藏，搜索结果不按已读过滤。
+    func visibleItems(keeping postId: Int?) -> [FeedItem] {
+        guard isFiltering else { return items }
+        let byRead = unreadOnly && query == nil
+        return items.filter { item in
+            if item.postId == postId { return true }
+            if hideSold, Self.isSold(item.title) { return false }
+            if byRead, !item.isPinned, newReplies(item) == 0 { return false }
+            return true
+        }
     }
 
     /// nil = 没读过；0 = 读过且无新回复

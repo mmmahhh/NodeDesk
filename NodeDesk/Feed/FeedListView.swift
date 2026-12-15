@@ -6,33 +6,46 @@ struct FeedListView: View {
     @ObservedObject var reader: ReaderModel
 
     var body: some View {
+        let visible = feed.visibleItems(keeping: app.detail == .post ? reader.postId : nil)
+        let hidden = feed.items.count - visible.count
         List(selection: selectionBinding) {
-            ForEach(feed.items) { item in
+            ForEach(visible) { item in
                 FeedRow(item: item, showCategory: feed.query != nil || feed.category == "all" || feed.category == "award",
                         newReplies: feed.newReplies(item), prefetch: { await app.client.prefetch(postId: item.postId) },
                         openAuthor: { app.openUser(item.authorUid) })
                     .tag(item.postId)
-                    .onAppear { if item.postId == feed.items.last?.postId { feed.loadMore() } }
+                    // 按可见列表的最后一行翻页：被过滤掉的行不会出现，用原列表会停在半路
+                    .onAppear { if item.postId == visible.last?.postId { feed.loadMore() } }
             }
-            footer
+            footer(hidden: hidden, isEmpty: visible.isEmpty)
         }
         .listStyle(.inset)
-        .overlay { emptyState }
+        .overlay { emptyState(isEmpty: visible.isEmpty, hidden: hidden) }
         // 排序放在列表上方而不是工具栏：工具栏有搜索框后放不下，会被挤进溢出菜单
         .safeAreaInset(edge: .top, spacing: 0) {
-            Picker("排序", selection: Binding(get: { feed.sort }, set: { feed.setSort($0) })) {
-                Text("回复").tag(FeedSort.reply)
-                Text("发布").tag(FeedSort.postTime)
+            HStack(spacing: 8) {
+                Picker("排序", selection: Binding(get: { feed.sort }, set: { feed.setSort($0) })) {
+                    Text("回复").tag(FeedSort.reply)
+                    Text("发布").tag(FeedSort.postTime)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .help("按最后回复或发布时间排序")
+                Spacer()
+                Toggle("藏已出", isOn: $feed.hideSold)
+                    .help("隐藏标题里写着已出、已售、已收等的帖子")
+                Toggle("只看未读", isOn: $feed.unreadOnly)
+                    .help("隐藏读过且没有新回复的帖子（置顶除外，搜索时不生效）")
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .help("按最后回复或发布时间排序")
+            .toggleStyle(.button)
+            .controlSize(.small)
             .padding(10)
             .frame(maxWidth: .infinity)
             .background(.bar)
         }
         .navigationTitle(feed.query.map { "搜索：\($0)" } ?? app.categoryName(feed.category))
-        .navigationSubtitle(feed.items.isEmpty ? "" : "\(feed.items.count) 条")
+        .navigationSubtitle(feed.items.isEmpty ? "" : "\(visible.count) 条" + (hidden > 0 ? " · 已隐藏 \(hidden) 条" : ""))
         .toolbar {
             ToolbarItemGroup {
                 Button { feed.refresh() } label: { Label("刷新", systemImage: "arrow.clockwise") }
@@ -47,7 +60,7 @@ struct FeedListView: View {
                 set: { if let id = $0, !(app.detail == .post && id == reader.postId) { app.openPost(id) } })
     }
 
-    @ViewBuilder private var footer: some View {
+    @ViewBuilder private func footer(hidden: Int, isEmpty: Bool) -> some View {
         switch feed.phase {
         case .loadingMore:
             ProgressView().controlSize(.small).frame(maxWidth: .infinity)
@@ -57,13 +70,27 @@ struct FeedListView: View {
                 Button("重试") { feed.retry() }
             }
             .frame(maxWidth: .infinity)
+        case .idle where hidden > 0 && feed.hasMore && !isEmpty:
+            // 新加载的一页可能全被过滤，最后一行不会再次出现：给个按钮接着翻
+            Button("已隐藏 \(hidden) 条 · 加载更多") { feed.loadMore() }
+                .buttonStyle(.link)
+                .frame(maxWidth: .infinity)
         default:
             EmptyView()
         }
     }
 
-    @ViewBuilder private var emptyState: some View {
-        if feed.items.isEmpty {
+    @ViewBuilder private func emptyState(isEmpty: Bool, hidden: Int) -> some View {
+        if isEmpty, hidden > 0, feed.phase == .idle {
+            ContentUnavailableView {
+                Label("这一页都被过滤了", systemImage: "line.3.horizontal.decrease.circle")
+            } description: {
+                Text("已隐藏 \(hidden) 条")
+            } actions: {
+                if feed.hasMore { Button("加载更多") { feed.loadMore() } }
+                Button("显示全部") { feed.hideSold = false; feed.unreadOnly = false }
+            }
+        } else if feed.items.isEmpty {
             switch feed.phase {
             case .loading:
                 ProgressView()

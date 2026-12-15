@@ -27,6 +27,10 @@ final class FakeFeedSource: FeedSource {
         pending.remove(at: index).resume(returning: FeedPage(items: ids.map { feedItem($0) }, currentPage: 1, maxPage: maxPage, config: nil))
     }
 
+    func complete(_ index: Int = 0, items: [FeedItem], maxPage: Int = 5) {
+        pending.remove(at: index).resume(returning: FeedPage(items: items, currentPage: 1, maxPage: maxPage, config: nil))
+    }
+
     func fail(_ index: Int = 0) {
         pending.remove(at: index).resume(throwing: SiteError.http(500))
     }

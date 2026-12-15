@@ -179,12 +179,23 @@ private struct AccountMenu: View {
                 }
             }
             .padding(14)
+            CheckInRow(account: app.account, uid: user.member_id)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
             Divider()
             VStack(spacing: 0) {
                 item("个人空间", icon: "person") { app.openUser(user.member_id) }
-                item("在浏览器中打开个人空间", icon: "arrow.up.right.square") {
-                    if let url = URL(string: "https://www.nodeseek.com/space/\(user.member_id)") { NSWorkspace.shared.open(url) }
-                }
+                item("今日进度与等级", icon: "chart.bar") { app.openAccount(.progress) }
+                item("鸡腿与星辰账簿", icon: "list.bullet.rectangle") { app.openAccount(.credit) }
+                item("关注与粉丝", icon: "person.2") { app.openAccount(.fans) }
+            }
+            .padding(.vertical, 6)
+            Divider()
+            VStack(spacing: 0) {
+                link("在浏览器中打开个人空间", "https://www.nodeseek.com/space/\(user.member_id)")
+                link("账号设置", "https://www.nodeseek.com/setting")
+                link("邀请好友", "https://www.nodeseek.com/invite")
+                link("官方邮箱 seek.li", "https://seek.li/")
             }
             .padding(.vertical, 6)
             Divider()
@@ -193,6 +204,12 @@ private struct AccountMenu: View {
                 .padding(.vertical, 6)
         }
         .frame(width: 260)
+    }
+
+    private func link(_ title: String, _ address: String) -> some View {
+        item(title, icon: "arrow.up.right.square") {
+            if let url = URL(string: address) { NSWorkspace.shared.open(url) }
+        }
     }
 
     private func item(_ title: String, icon: String?, role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {
@@ -211,6 +228,34 @@ private struct AccountMenu: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// 账户菜单里的签到：今天签过就显示已签到；点了不关菜单，结果显示在下面
+private struct CheckInRow: View {
+    @ObservedObject var account: AccountModel
+    let uid: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if account.isCheckedInToday(uid: uid) {
+                Label("今日已签到", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
+            } else {
+                HStack(spacing: 8) {
+                    Button("随机签到") { account.checkIn(random: true, uid: uid) }
+                        .buttonStyle(.borderedProminent)
+                        .help("随机获得鸡腿")
+                    Button("固定 +5") { account.checkIn(random: false, uid: uid) }
+                        .help("固定获得 5 个鸡腿")
+                    if account.isCheckingIn { ProgressView().controlSize(.small) }
+                }
+                .disabled(account.isCheckingIn)
+            }
+            if let message = account.checkInMessage {
+                Text(message).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

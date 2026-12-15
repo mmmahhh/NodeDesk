@@ -13,10 +13,12 @@ final class FakeTransport: SiteTransport {
 
     var calls: [Call] = []
     var responses: [String: String] = [:]   // path -> response text
+    var errors: [String: Error] = [:]       // path -> 抛出的错误
     var postPage: PostPage?
 
     func http(_ path: String, method: String, body: Data?, headers: [String: String]) async throws -> HTTPRaw {
         calls.append(Call(path: path, method: method, body: body.map { String(decoding: $0, as: UTF8.self) }, csrf: headers["csrf-token"]))
+        if let error = errors[path] { throw error }
         return HTTPRaw(status: 200, retryAfter: nil, challenge: false, loginRequired: false,
                        text: responses[path] ?? "{\"success\":true}")
     }

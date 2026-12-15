@@ -103,7 +103,7 @@ final class SiteBridge: NSObject, ObservableObject, SiteTransport {
                 try await Task.sleep(for: .seconds(seconds))
                 continue
             case .http(let code):
-                throw SiteError.http(code)
+                throw raw.siteMessage.map(SiteError.network) ?? SiteError.http(code)
             }
         }
     }
