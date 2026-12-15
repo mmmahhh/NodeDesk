@@ -105,6 +105,11 @@ final class NodeImageClient: Sendable {
     /// 返回体结构未实测：依次找常见字段里的 https 链接；找不到就把站点的提示报出来
     static func imageURL(from data: Data, status: Int) throws -> URL {
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let message = (json?["message"] as? String) ?? (json?["error"] as? String)
+        // 失败响应里即使带了链接也不采用
+        if !(200..<300).contains(status) || json?["success"] as? Bool == false {
+            throw UploadError.server(message.flatMap { $0.isEmpty ? nil : $0 } ?? "HTTP \(status)")
+        }
         let paths: [[String]] = [["links", "direct"], ["links", "url"], ["url"], ["data", "url"], ["data", "links", "direct"], ["image", "url"]]
         for path in paths {
             var node: Any? = json
@@ -113,9 +118,7 @@ final class NodeImageClient: Sendable {
                 return url
             }
         }
-        let message = (json?["message"] as? String) ?? (json?["error"] as? String)
         if let message, !message.isEmpty { throw UploadError.server(message) }
-        if !(200..<300).contains(status) { throw UploadError.server("HTTP \(status)") }
         throw UploadError.badResponse
     }
 }

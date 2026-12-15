@@ -50,6 +50,8 @@ final class ReaderModel: ObservableObject {
     var openSerial = 0
     /// 写成功计数；覆盖层条目和页面读取都记它，用来判断读取是否包含了写的结果
     var writeSeq = 0
+    /// 当前 info 里收藏状态所来自读取的序号：更旧的读取晚到时不能覆盖收藏字段
+    var infoSeq = 0
     /// 写成功后的状态，盖在页面数据上，避免写之前发出的读取晚到后把状态覆盖回去
     @Published var voteOverlay: [VoteKey: VoteMark] = [:]
     @Published var collectOverlay: CollectMark?
@@ -257,7 +259,15 @@ final class ReaderModel: ObservableObject {
             let result = try await source.post(id: postId, page: page, force: force)
             guard token == loadToken, pageVersion[page] == version else { return }
             dropOverlay(coveredBy: result, readSeq: readSeq)
-            info = result
+            if readSeq >= infoSeq {
+                infoSeq = readSeq
+                info = result
+            } else {
+                var merged = result
+                merged.collected = info?.collected ?? result.collected
+                merged.collectionCount = info?.collectionCount ?? result.collectionCount
+                info = merged
+            }
             perPage = result.perPage
             pageCount = max(result.pageCount, 1)
             // 超出范围时站点可能返回别的页：按实际页码存

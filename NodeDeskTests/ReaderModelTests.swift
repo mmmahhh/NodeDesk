@@ -536,6 +536,39 @@ func floors(page: Int, perPage: Int = 10, upTo last: Int = .max) -> [Comment] {
         src.complete(postPage(5, page: 3, pageCount: 3, comments: floors(page: 3, upTo: 25)), at: 0)   // 旧的末页晚到
         await yieldUntil { model.loadedPages[3] != nil }
         #expect(model.isCollected && model.collectionCount == 1)
+        // 之后在网页端取消了收藏：刷新读到的新状态要被采用
+        model.refresh()
+        for page in 1...3 {
+            await yieldUntil { src.waiting == 1 }
+            var p = postPage(5, page: page, pageCount: 3, comments: floors(page: page, upTo: page == 3 ? 25 : .max))
+            p.collected = false; p.collectionCount = 0
+            src.complete(p)
+        }
+        await yieldUntil { !model.isCollected }
+        #expect(model.collectionCount == 0)
+    }
+
+    @Test func missingCountAfterRefreshAlreadyShowedVoteIsNotDoubled() async {
+        let src = FakePostSource()
+        src.voteResult = nil
+        src.voteGate = Gate()
+        let model = ReaderModel(source: src)
+        model.open(postId: 5)
+        await yieldUntil { src.waiting == 1 }
+        var list = floors(page: 1, upTo: 2)
+        list[1].upvotes = 5
+        src.complete(postPage(5, page: 1, pageCount: 1, comments: list))
+        await yieldUntil { model.phase == .ready }
+        model.upvote(floor: 1)
+        await yieldUntil { src.voteGate!.waiting == 1 }
+        model.refresh()                                  // 写已生效，刷新先回来
+        await yieldUntil { src.waiting == 1 }
+        list[1].upvotes = 6; list[1].upvoted = true
+        src.complete(postPage(5, page: 1, pageCount: 1, comments: list))
+        await yieldUntil { model.loadedPages[1]?[1].upvoted == true }
+        src.voteGate!.openNext()                         // 写响应没带 current
+        await yieldUntil { !model.voteOverlay.isEmpty }
+        #expect(model.comments.first { $0.floor == 1 }!.upvotes == 6)
     }
 
     @Test func collectToggleUsesOverlayAndSequence() async {

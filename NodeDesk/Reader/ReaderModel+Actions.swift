@@ -121,6 +121,7 @@ extension ReaderModel {
         openSerial += 1
         voteOverlay = [:]
         collectOverlay = nil
+        infoSeq = 0
         pendingVotes = []
         isLiking = false
         isCollecting = false
@@ -133,8 +134,9 @@ extension ReaderModel {
         let ids = Set(page.comments.map(\.commentId))
         let covered = voteOverlay.filter { ids.contains($0.key.commentId) && $0.value.seq <= readSeq }
         if !covered.isEmpty { voteOverlay = voteOverlay.filter { covered[$0.key] == nil } }
-        // 收藏状态是帖子级的，每一页的读取都会带一份：不同页的旧结果可能晚到，
-        // 所以收藏覆盖层不按读取撤销，一直保留到换帖 / 关闭。
+        // 收藏状态是帖子级的，每页读取都带一份：写之后发出的读取撤销覆盖层，
+        // 比已采用的更旧的读取由 loadPage 的 infoSeq 水位挡住，不会回滚。
+        if let mark = collectOverlay, mark.seq <= readSeq { collectOverlay = nil }
     }
 
     private func intent(_ kind: VoteKind, floor: Int) -> VoteIntent? {
@@ -165,7 +167,10 @@ extension ReaderModel {
                 let current = try await self.source.vote(intent.kind, commentId: intent.commentId, postId: intent.postId)
                 guard self.isValid(intent) else { return }
                 let page = self.loadedPages.values.lazy.flatMap { $0 }.first { $0.commentId == intent.commentId }
-                let fallback = ((intent.kind == .upvote ? page?.upvotes : page?.likes) ?? 0) + 1
+                // 页面已显示投过（并行刷新先回来了）就沿用页面计数，否则 +1
+                let shown = (intent.kind == .upvote ? page?.upvotes : page?.likes) ?? 0
+                let already = (intent.kind == .upvote ? page?.upvoted : page?.liked) ?? false
+                let fallback = already ? shown : shown + 1
                 self.writeSeq += 1
                 self.voteOverlay[key] = VoteMark(count: current ?? fallback, seq: self.writeSeq)
             } catch {

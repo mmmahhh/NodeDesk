@@ -43,6 +43,12 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
     }
 }
 
+/// 等真实的后台读取 / URLSession 回调：按时间等，最多 5 秒
+@MainActor
+func waitUntil(_ condition: () -> Bool) async {
+    for _ in 0..<500 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+}
+
 private let png = UploadFile(name: "a.png", mime: "image/png", data: Data([0x89, 0x50, 0x4E, 0x47]))
 
 /// 共享 StubProtocol 的套件都在这里，整体串行
@@ -82,6 +88,9 @@ private let png = UploadFile(name: "a.png", mime: "image/png", data: Data([0x89,
         #expect(throws: UploadError.badResponse) { try parse(#"{"url":"javascript:alert(1)"}"#) }
         #expect(throws: UploadError.server("Invalid API key")) { try parse(#"{"success":false,"message":"Invalid API key"}"#, status: 401) }
         #expect(throws: UploadError.server("HTTP 500")) { try parse("oops", status: 500) }
+        // 失败响应带了链接也不算成功
+        #expect(throws: UploadError.server("bad key")) { try parse(#"{"message":"bad key","url":"https://a.com/x.png"}"#, status: 401) }
+        #expect(throws: UploadError.server("quota")) { try parse(#"{"success":false,"message":"quota","url":"https://a.com/x.png"}"#) }
     }
 
     @Test func multipartBody() {
@@ -109,7 +118,7 @@ private let png = UploadFile(name: "a.png", mime: "image/png", data: Data([0x89,
         var inserted: [String] = []
         model.upload([try tempImage()], editor: "e", isStillValid: { true }, insert: { inserted.append($0) })
         #expect(model.isUploading("e"))
-        await yieldUntil { !model.isUploading("e") }
+        await waitUntil { !model.isUploading("e") }
         #expect(inserted == ["![](https://cdn.nodeimage.com/x.png)"])
     }
 
@@ -120,7 +129,7 @@ private let png = UploadFile(name: "a.png", mime: "image/png", data: Data([0x89,
         var inserted: [String] = []
         model.upload([try tempImage()], editor: "e", isStillValid: { flag.valid }, insert: { inserted.append($0) })
         flag.valid = false                 // 发送成功清稿 / 切了编辑目标
-        await yieldUntil { !model.isUploading("e") }
+        await waitUntil { !model.isUploading("e") }
         #expect(inserted.isEmpty)
     }
 
@@ -141,13 +150,13 @@ private let png = UploadFile(name: "a.png", mime: "image/png", data: Data([0x89,
 
         let model = ImageUploadModel(client: StubProtocol.client(), key: { "k" })
         model.upload([try tempImage(bytes: NodeImageClient.maxBytes + 1)], editor: "e", isStillValid: { true }, insert: { _ in })
-        await yieldUntil { !model.isUploading("e") }
+        await waitUntil { !model.isUploading("e") }
         #expect(model.error?.contains("超过") == true)
         model.upload(try (0..<10).map { _ in try tempImage() }, editor: "e", isStillValid: { true }, insert: { _ in })
-        await yieldUntil { !model.isUploading("e") }
+        await waitUntil { !model.isUploading("e") }
         #expect(model.error == UploadError.tooMany.localizedDescription)
         model.upload([try tempImage("x.bmp")], editor: "e", isStillValid: { true }, insert: { _ in })
-        await yieldUntil { !model.isUploading("e") }
+        await waitUntil { !model.isUploading("e") }
         #expect(model.error?.contains("不是支持的图片格式") == true)
         #expect(StubProtocol.requests.isEmpty)   // 超限的都没发出
     }
@@ -157,22 +166,27 @@ private let png = UploadFile(name: "a.png", mime: "image/png", data: Data([0x89,
         var inserted: [String] = []
         let files = [try tempImage("a.png"), try tempImage("big.png", bytes: NodeImageClient.maxBytes + 1), try tempImage("b.gif")]
         model.upload(files, editor: "e", isStillValid: { true }, insert: { inserted.append($0) })
-        await yieldUntil { !model.isUploading("e") }
+        await waitUntil { !model.isUploading("e") }
         #expect(inserted.count == 2)
         #expect(model.error?.contains("big.png") == true)
         #expect(StubProtocol.requests.count == 2)
     }
 
     @Test func cancelledBatchDoesNotClobberNewBatch() async throws {
+        // 上传请求故意放慢：新批次在旧批次收尾时一定还在传
+        StubProtocol.handler = { _ in
+            Thread.sleep(forTimeInterval: 0.5)
+            return (200, [:], Data(#"{"url":"https://cdn.nodeimage.com/x.png"}"#.utf8))
+        }
         let model = ImageUploadModel(client: StubProtocol.client(), key: { "k" })
         var oldInserted = 0, newInserted = 0
         model.upload([try tempImage()], editor: "e", isStillValid: { true }, insert: { _ in oldInserted += 1 })
         model.cancelAll()
         model.upload([try tempImage(), try tempImage()], editor: "e", isStillValid: { true }, insert: { _ in newInserted += 1 })
         #expect(model.isUploading("e"))
-        for _ in 0..<5 { await Task.yield() }               // 旧批次的收尾先跑
+        try await Task.sleep(for: .milliseconds(200))       // 旧批次读完文件、发现被取消、跑完收尾
         #expect(model.isUploading("e"))
-        await yieldUntil { !model.isUploading("e") }
+        await waitUntil { !model.isUploading("e") }
         #expect(oldInserted == 0)
         #expect(newInserted == 2)
     }

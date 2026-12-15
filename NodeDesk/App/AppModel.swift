@@ -105,8 +105,11 @@ final class AppModel: ObservableObject {
         poller.notificationsEnabled = notificationsEnabled
         notifier.onOpen = { [weak self] tab, session in
             guard let self, session == self.sessionID else { return }
+            // 分栏和侧栏本来就选中时不会触发加载：显式加载
+            let unchanged = self.inbox.tab == tab && self.selection == .inbox
             self.inbox.tab = tab
             self.selection = .inbox
+            if unchanged { self.inbox.load(tab) }
         }
         notifier.activate()
         // 上传进度变化时让依赖 app 的视图（回复框、发帖窗口）刷新
@@ -180,6 +183,8 @@ final class AppModel: ObservableObject {
         compose.reset()
         poller.reset()
         if detail == .user { detail = .none }
+        // 访客时打开的帖子带的是访客态（未赞、未收藏）：按新会话重新打开
+        if detail == .post, let id = reader.postId { reader.open(postId: id) }
         users.close()
         apply(config)
         startPolling()
