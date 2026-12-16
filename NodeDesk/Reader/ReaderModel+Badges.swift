@@ -18,7 +18,7 @@ extension ReaderModel {
     /// 页面加载成功后：取这页未屏蔽楼层里还没有徽标的用户。
     /// 一次只发 1 个（站点桥共 2 个并发许可，留 1 个给用户操作）；攒齐一批再一次写入，页面只重载一次。
     func loadBadges(in comments: [Comment]) {
-        if let until = badgePausedUntil, until > Date() { return }
+        guard !isBadgePaused else { return }
         var seen = Set<Int>()
         let batch = Array(comments.filter { !$0.blocked && $0.poster.uid > 0 }.map(\.poster.uid)
             .filter { seen.insert($0).inserted && userBadges[$0] == nil && !badgeTried.contains($0) }
@@ -32,7 +32,8 @@ extension ReaderModel {
             var got: [Int: UserBadge] = [:], failed: [Int] = []
             var stopped = false
             for uid in batch {
-                guard !Task.isCancelled, epoch == self.badgeEpoch else { break }
+                // 排在前面的批次可能刚遇到限流：每个请求前都再看一次暂停
+                guard !Task.isCancelled, epoch == self.badgeEpoch, !self.isBadgePaused else { break }
                 guard self.userBadges[uid] == nil else { continue }   // 被换帖取消的上一批已经取到了
                 do {
                     got[uid] = try await self.source.userBadge(uid: uid)
@@ -57,6 +58,8 @@ extension ReaderModel {
         badgeBatches[key] = (task, batch)
         badgeTail = task
     }
+
+    var isBadgePaused: Bool { badgePausedUntil.map { $0 > Date() } ?? false }
 
     /// 换帖 / 关帖：停止继续取，没取到的 uid 立即放回（已取到的照样写入，与帖子无关）
     func cancelBadgeLoads() {

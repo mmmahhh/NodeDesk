@@ -19,7 +19,8 @@ final class RulingLookupModel: ObservableObject, Identifiable {
     /// 最近一次成功的结果：切页签时计数和索引信息不闪
     @Published private(set) var last: RulingIndexClient.Page?
     private let fetch: @MainActor (Int, RulingIndexClient.Mode, Int, Bool) async throws -> RulingIndexClient.Page
-    private var task: Task<Void, Never>?
+    /// 当前的加载任务（测试用来等过期请求处理完）
+    private(set) var loadTask: Task<Void, Never>?
     private var cooldownTask: Task<Void, Never>?
 
     init(uid: Int, name: String,
@@ -38,14 +39,20 @@ final class RulingLookupModel: ObservableObject, Identifiable {
 
     func load(force: Bool = false) {
         guard !isCoolingDown else { return }
-        task?.cancel()
+        loadTask?.cancel()
         state = .loading
         let (mode, page) = (mode, page)
-        task = Task {
+        loadTask = Task {
             do {
                 let result = try await fetch(uid, mode, page, force)
                 guard !Task.isCancelled else { return }
                 last = result
+                // 刷新后总页数变少：回到最后一页重新取，不停在越界的空页
+                if page > result.totalPages {
+                    self.page = result.totalPages
+                    load(force: force)
+                    return
+                }
                 state = .loaded(result)
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
@@ -70,8 +77,11 @@ final class RulingLookupModel: ObservableObject, Identifiable {
         load()
     }
 
+    /// 当前页签的总条数
+    func count(in p: RulingIndexClient.Page) -> Int { mode == .exact ? p.exactCount : p.relatedCount }
+
     func cancel() {
-        task?.cancel()
+        loadTask?.cancel()
         cooldownTask?.cancel()
     }
 
@@ -151,7 +161,9 @@ struct RulingLookupSheet: View {
             }
         case .loaded(let p) where p.records.isEmpty:
             VStack(spacing: 12) {
-                if model.mode == .exact {
+                if model.count(in: p) > 0 {
+                    Text("这一页没有记录").foregroundStyle(.secondary)   // 计数和数据对不上：不说「未发现」
+                } else if model.mode == .exact {
                     Label(p.indexComplete ? "全量管理记录中未发现该用户的处罚记录" : "已索引的管理记录中未发现该用户",
                           systemImage: "checkmark")
                         .foregroundStyle(.green)

@@ -97,10 +97,14 @@ final class RulingIndexClient: Sendable {
             let message = (o["message"] as? String).map { String($0.prefix(100)) }
             throw Failure(message: message.flatMap { $0.isEmpty ? nil : $0 } ?? "查询管理记录失败")
         }
-        let rows = Array(((o["data"] as? [Any]) ?? []).prefix(perPage))
+        // data 缺失、类型不对，或有数据却一条都解析不出：都是格式变了，不能当「没有记录」
+        guard let all = o["data"] as? [Any] else { throw Failure(message: "管理记录服务返回格式异常") }
+        let rows = Array(all.prefix(perPage))
+        let records = SiteClient.parseRulingRecords(rows)
+        if !rows.isEmpty && records.isEmpty { throw Failure(message: "管理记录服务返回格式异常") }
         func count(_ key: String, in d: [String: Any]) -> Int { min(max(0, SiteClient.looseInt(d[key]) ?? 0), maxCount) }
         let index = o["index"] as? [String: Any]
-        return Page(records: SiteClient.parseRulingRecords(rows),
+        return Page(records: records,
                     exactCount: count("exactCount", in: o),
                     relatedCount: count("relatedCount", in: o),
                     totalPages: min(max(1, SiteClient.looseInt(o["totalPages"]) ?? 1), maxPages),

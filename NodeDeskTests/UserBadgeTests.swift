@@ -62,6 +62,21 @@ import WebKit
         #expect(src.badgeCalls == [10, 11, 10, 11, 12])        // 失败的和没取到的都再取一次
     }
 
+    @Test func queuedBatchStopsWhenEarlierBatchHitsRateLimit() async {
+        let src = FakePostSource()
+        let gate = Gate()
+        src.badgeGate = gate
+        src.badgeErrors = [10: SiteError.rateLimited(30)]
+        let model = ReaderModel(source: src)
+        model.loadBadges(in: [comment(1, uid: 10, floor: 0)])
+        model.loadBadges(in: [comment(2, uid: 11, floor: 1), comment(3, uid: 12, floor: 2)])   // 第二批排队
+        await yieldUntil { gate.waiting == 1 }
+        gate.openNext()                                        // 第一批：限流
+        await model.badgeTail?.value
+        #expect(src.badgeCalls == [10])                        // 排队的第二批也不发
+        #expect(model.isBadgePaused && model.badgeTried.isEmpty && model.badgeBatches.isEmpty)
+    }
+
     @Test func switchingPostKeepsResultsButResetDropsLateOnes() async {
         let src = FakePostSource()
         let gate = Gate()
@@ -134,15 +149,20 @@ import WebKit
         #expect(Ruling.actions(long, categoryName: { $0 }).last == "禁言 3 天")
         let big = Data(#"{"success":true,"data":[],"pad":"\#(String(repeating: "x", count: 1_000_001))"}"#.utf8)
         #expect(throws: RulingIndexClient.Failure(message: "管理记录服务返回的内容过大")) { try RulingIndexClient.decode(big, status: 200) }
+        for body in [#"{"success":true}"#, #"{"success":true,"data":null}"#, #"{"success":true,"data":[{"id":0},"x"]}"#] {
+            #expect(throws: RulingIndexClient.Failure(message: "管理记录服务返回格式异常")) {   // 不能当「没有记录」
+                try RulingIndexClient.decode(Data(body.utf8), status: 200)
+            }
+        }
         let many = Data(("{\"success\":true,\"exactCount\":-5,\"totalPages\":99999,\"data\":[" + (1...30).map { "{\"id\":\($0)}" }.joined(separator: ",") + "]}").utf8)
         let page = try RulingIndexClient.decode(many, status: 200)
         #expect(page.records.count == 20 && page.exactCount == 0 && page.totalPages == 1000 && page.indexTotal == nil)
     }
 }
 
-/// 管理记录弹窗：页签 / 翻页、取消上一个请求、429 冷却、60 秒缓存
+/// 管理记录弹窗：页签 / 翻页、取消上一个请求、429 冷却、60 秒缓存（共用 CountingStub，串行）
 @MainActor
-@Suite struct RulingLookupTests {
+@Suite(.serialized) struct RulingLookupTests {
     private func page(_ exact: Int = 1, pages: Int = 3) -> RulingIndexClient.Page {
         RulingIndexClient.Page(records: [], exactCount: exact, relatedCount: 2, totalPages: pages, indexTotal: 10,
                                indexComplete: true, coveragePct: 100)
@@ -163,16 +183,35 @@ import WebKit
         await yieldUntil { model.last != nil }
         model.go(to: 2)
         await yieldUntil { gate.waiting == 1 }
+        let stale = model.loadTask
         model.select(.related)                                 // 第 2 页还没回来就切页签
         await yieldUntil { gate.waiting == 2 }
         gate.openNext()                                        // 旧的第 2 页回来：丢弃
-        await yieldUntil { gate.waiting == 1 && model.last?.exactCount == 2 }   // 等不到：旧结果没写进来
+        await stale?.value                                     // 旧请求处理完了
         #expect(model.state == .loading && model.last?.exactCount == 1)
         gate.openNext()
         await yieldUntil { model.state != .loading }
         #expect(calls.map(\.0) == [.exact, .exact, .related] && calls.map(\.1) == [1, 2, 1])
         model.go(to: 9)                                        // 越界不发
         #expect(calls.count == 3)
+    }
+
+    @Test func shrinkingPageCountGoesBackToLastPage() async {
+        var calls: [Int] = []
+        let model = RulingLookupModel(uid: 7, name: "n") { _, _, p, _ in
+            calls.append(p)
+            // 前两次 3 页；第 3 次起（刷新时）索引调整，只剩 1 页
+            return RulingIndexClient.Page(records: [], exactCount: 5, relatedCount: 0, totalPages: calls.count <= 2 ? 3 : 1, indexTotal: nil,
+                                          indexComplete: true, coveragePct: 100)
+        }
+        model.load()
+        await yieldUntil { model.last != nil }
+        model.go(to: 3)
+        await yieldUntil { calls.count == 2 && !model.isLoading }
+        model.load(force: true)
+        await yieldUntil { calls.count == 4 && !model.isLoading }
+        #expect(calls == [1, 3, 3, 1] && model.page == 1)
+        #expect(model.count(in: model.last!) == 5)             // 计数 > 0 时空页不显示「未发现」
     }
 
     @Test func rateLimitCoolsDown() async {
@@ -231,10 +270,15 @@ import WebKit
 }
 
 /// 只给缓存测试用的计数桩（不和共享的 StubProtocol 抢状态）
+/// URLProtocol 在别的线程回调：读写都加锁
 enum StubCounter {
-    nonisolated(unsafe) static var count = 0
-    nonisolated(unsafe) static var status = 200
-    nonisolated(unsafe) static var retryAfter: String?
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var _count = 0
+    nonisolated(unsafe) private static var _status = 200
+    nonisolated(unsafe) private static var _retryAfter: String?
+    static var count: Int { get { lock.withLock { _count } } set { lock.withLock { _count = newValue } } }
+    static var status: Int { get { lock.withLock { _status } } set { lock.withLock { _status = newValue } } }
+    static var retryAfter: String? { get { lock.withLock { _retryAfter } } set { lock.withLock { _retryAfter = newValue } } }
 }
 final class CountingStub: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }

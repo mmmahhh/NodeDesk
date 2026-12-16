@@ -131,6 +131,8 @@ extension ReaderModel {
         pollTasks = [:]
         polls = [:]
         pollReads = [:]
+        // 投票请求还在路上就离开：可能已经投上，记成结果不明（换号 / 退出时调用方随后清掉）
+        if let id = pollVoting { pollUnknown.insert(id) }
         pollVoteTask?.cancel()
         pollVoteTask = nil
         pollVoting = nil

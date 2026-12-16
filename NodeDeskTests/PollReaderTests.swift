@@ -396,4 +396,23 @@ import CryptoKit
         model.reset()                                          // 退出登录清掉
         #expect(model.pollUnknown.isEmpty)
     }
+
+    @Test func switchingPostWhileVoteInFlightRemembersUnknown() async {
+        let src = FakePostSource()
+        let gate = Gate()
+        src.pollVoteGate = gate
+        let model = ReaderModel(source: src)
+        let info = PollInfo(id: 7, title: "t", items: [.init(id: 100, text: "a")])
+        await openWithPoll(src, model, info)
+        model.votePoll(7, itemIds: [100], serial: model.openSerial)
+        await yieldUntil { gate.waiting == 1 }                 // 请求已发出，还没回来
+        await openPage(src, model, comments: [comment(1, floor: 0, html: "<p>x</p>")], postId: 6)
+        #expect(model.pollUnknown == [7] && model.pollVoting == nil)
+        gate.openNext(CancellationError())                     // 旧请求被取消返回：记录不丢
+        await openWithPoll(src, model, info)                   // 回到原帖：站点还显示未投
+        #expect(model.canVote(7) == info && model.pollUnknown == [7])   // 能投，但面板会提示上次结果不明
+        #expect(src.voteCalls.count == 1)
+        model.reset()
+        #expect(model.pollUnknown.isEmpty)
+    }
 }

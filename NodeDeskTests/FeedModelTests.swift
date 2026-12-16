@@ -195,6 +195,28 @@ final class FakeFeedSource: FeedSource {
         #expect(src.requests.last?.category == "tech")
     }
 
+    @Test func reselectingChannelLeavesSearch() async {
+        let src = FakeFeedSource()
+        let model = FeedModel(source: src, defaults: defaults)
+        model.select(category: "all")
+        await yieldUntil { src.waiting == 1 }
+        src.complete(ids: [1])
+        await settle(model)
+        let before = src.requests.count
+        model.reselect(category: "all")                        // 没在搜索：不重载
+        #expect(src.requests.count == before)
+        model.search("vps")
+        await yieldUntil { src.waiting == 1 }
+        src.complete(ids: [9])
+        await settle(model)
+        model.reselect(category: "tech")                       // 不是当前频道：交给正常切换
+        #expect(model.query == "vps")
+        model.reselect(category: "all")                        // 再点当前频道：回到频道
+        await yieldUntil { src.waiting == 1 }
+        #expect(model.query == nil && model.searchScope == nil)
+        #expect(src.queries.last == .some(nil) && src.requests.last?.category == "all")
+    }
+
     @Test func switchingSearchDropsStaleResult() async {
         let src = FakeFeedSource()
         let model = FeedModel(source: src, defaults: defaults)

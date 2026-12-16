@@ -13,15 +13,15 @@ struct SidebarView: View {
             header
             List(selection: $app.selection) {
                 Section("频道") {
-                    row("全部讨论", icon: "globe", color: .blue).tag(SidebarItem.channel("all"))
-                    row("精品推荐", icon: "star.fill", color: .yellow).tag(SidebarItem.channel("award"))
-                    row("热门榜单", icon: "flame.fill", color: .orange).tag(SidebarItem.channel(FeedModel.hotChannel))
-                    row("抽奖福利", icon: "gift.fill", color: .pink).tag(SidebarItem.channel(FeedModel.lotteryChannel))
+                    channelRow(row("全部讨论", icon: "globe", color: .blue), key: "all")
+                    channelRow(row("精品推荐", icon: "star.fill", color: .yellow), key: "award")
+                    channelRow(row("热门榜单", icon: "flame.fill", color: .orange), key: FeedModel.hotChannel)
+                    channelRow(row("抽奖福利", icon: "gift.fill", color: .pink), key: FeedModel.lotteryChannel)
                     row("社区广场", icon: "person.2.fill", color: .teal).tag(SidebarItem.community)
                 }
                 Section("版块") {
                     ForEach(app.categories) { category in
-                        dotRow(category.cn_text, color: Self.color(for: category.key)).tag(SidebarItem.channel(category.key))
+                        channelRow(dotRow(category.cn_text, color: Self.color(for: category.key)), key: category.key)
                     }
                 }
             }
@@ -128,6 +128,17 @@ struct SidebarView: View {
         } icon: {
             IconTile(systemName: icon, color: color, size: 20).frame(width: 22)
         }
+    }
+
+    /// 频道行：再点当前频道时回到频道（搜索中 List 选中项不变，不会触发切换）
+    private func channelRow(_ label: some View, key: String) -> some View {
+        label
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .simultaneousGesture(TapGesture().onEnded {
+                if app.selection == .channel(key) { app.feed.reselect(category: key) }
+            })
+            .tag(SidebarItem.channel(key))
     }
 
     /// 版块：彩色圆点，和频道图标同宽

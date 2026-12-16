@@ -84,6 +84,12 @@ final class FeedModel: ObservableObject {
         reload()
     }
 
+    /// 再点当前频道：正在搜索就回到这个频道（侧栏 List 选中项没变时不会触发切换）
+    func reselect(category key: String) {
+        guard key == category, query != nil else { return }
+        select(category: key)
+    }
+
     /// 搜索；空串回到原频道。scope：版块 key，nil 为全站。无效（超长）返回 false
     @discardableResult
     func search(_ text: String, scope: String? = nil) -> Bool {
