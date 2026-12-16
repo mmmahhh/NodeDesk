@@ -221,9 +221,9 @@ private let png = UploadFile(name: "a.png", mime: "image/png", data: Data([0x89,
     @Test func querySendsOnlyUidModePage() async throws {
         let body = Data(Self.sample.utf8)
         StubProtocol.handler = { _ in (200, [:], body) }
-        let page = try await client().query(uid: 30820, mode: .related, page: 2)
+        let page = try await client().query(uid: 12345, mode: .related, page: 2)
         let r = try #require(StubProtocol.requests.first)
-        #expect(r.url?.absoluteString == "https://nsrule.bulo.top/api/ruling?uid=30820&mode=related&page=2&per_page=20")
+        #expect(r.url?.absoluteString == "https://nsrule.bulo.top/api/ruling?uid=12345&mode=related&page=2&per_page=20")
         #expect(r.value(forHTTPHeaderField: "Cookie") == nil && r.value(forHTTPHeaderField: "Referer") == nil)
         #expect(page.exactCount == 13 && page.relatedCount == 138 && page.indexTotal == 35206 && page.indexComplete)
         #expect(page.records == [RulingRecord(id: 31509, targetUid: 1, targetName: "Lloyd", adminUid: 1, adminName: "Lloyd",
