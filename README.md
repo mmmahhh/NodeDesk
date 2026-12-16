@@ -4,6 +4,8 @@ NodeSeek 论坛的 macOS 原生客户端，用 SwiftUI 编写。
 
 > **非官方第三方客户端，与 NodeSeek 官方无关。** 帖子内容版权归原作者和站点所有。本项目不使用 NodeSeek 官方 logo，App 图标为原创图形。
 
+**[下载最新版本 DMG](https://github.com/mmmahhh/NodeDesk/releases/latest)**（macOS 14+，Apple 芯片和 Intel 通用）
+
 ![帖子列表和阅读页：楼层显示等级、注册天数和「管理记录」](docs/images/reader.png)
 
 ## 功能
@@ -20,7 +22,7 @@ NodeSeek 论坛的 macOS 原生客户端，用 SwiftUI 编写。
 
 需要 macOS 14 或更新版本，支持 Apple 芯片和 Intel 芯片的 Mac。
 
-1. 打开 `NodeDesk-<版本>.dmg`，把 NodeDesk 拖进「应用程序」。
+1. 到 [Releases](https://github.com/mmmahhh/NodeDesk/releases/latest) 下载 `NodeDesk-<版本>.dmg`，打开后把 NodeDesk 拖进「应用程序」。
 2. 安装包只做了 ad-hoc 签名，没有经过 Apple 公证，所以第一次打开会被系统拦下。处理方法：
    - 先双击打开一次，看到提示后去「系统设置 → 隐私与安全性」，在页面下方点「仍要打开」；
    - 或者在终端执行：
