@@ -4,6 +4,8 @@ NodeSeek 论坛的 macOS 原生客户端，用 SwiftUI 编写。
 
 > **非官方第三方客户端，与 NodeSeek 官方无关。** 帖子内容版权归原作者和站点所有。本项目不使用 NodeSeek 官方 logo，App 图标为原创图形。
 
+![帖子列表和阅读页：楼层显示等级、注册天数和「管理记录」](docs/images/reader.png)
+
 ## 功能
 
 - **帖子列表**：全部讨论、精品推荐、热门榜单、抽奖福利和各版块；排序、隐藏已出、只看未读；关键词和用户屏蔽
@@ -26,6 +28,8 @@ NodeSeek 论坛的 macOS 原生客户端，用 SwiftUI 编写。
      xattr -dr com.apple.quarantine /Applications/NodeDesk.app
      ```
 3. 在 App 里点左下角的账户卡片登录。登录用的是站点自己的登录页。
+
+![管理记录弹窗：查询该用户的全量管理日志（截图已打码）](docs/images/ruling.png)
 
 ## 隐私和第三方服务
 
@@ -59,3 +63,7 @@ scripts/make-dmg.sh
 
 - 界面风格参考 [youbilin/nodeseek-theme](https://github.com/youbilin/nodeseek-theme)（MIT）
 - 热门榜单、抽奖和部分账户接口的逻辑参考 youbilin 的 nodeseek-modern-board（MIT）
+
+## 许可证
+
+[MIT](LICENSE)
